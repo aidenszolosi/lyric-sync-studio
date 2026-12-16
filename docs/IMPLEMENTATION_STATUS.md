@@ -254,3 +254,15 @@ The editor groups the listening window, audio source, search scope and suggested
 Review navigation seeks without starting playback. A sample plays once, and the transport repeats only when **Repeat selection** is enabled. Saving suggested timings clears a sample or repeat. Regression tests cover query scope, the live untimed-word count and playback boundaries.
 
 Python passed 46 tests, the Rust host passed eight, and the frontend passed 12 and built in production mode. The extracted installer upgraded the isolated 0.1.7 runtime to 0.1.8 with `UV_OFFLINE=1`. Its model and FFmpeg were ready afterward. The installer is 14,172,747 bytes with SHA-256 `8eb562d8b95b3776b2060e2f3b61086f5048e8622e70493df129cb6e136ba09c`. The extracted executable differed from the build only by Tauri's three-byte NSIS bundle marker. The playback checks ran as frontend unit tests.
+
+### Windows 0.1.9 lyric video presentation (fork)
+
+Forked the repository from `base-0.1.8` (`9c40f41`) and completed the upgraded local lyric video presentation. The renderer displays the active lyric alongside its previous and next context lines, clears the lyric area during gaps longer than the configured `--long-pause-ms` threshold (4, 6, or 10 seconds in the UI; 1–60 seconds in CLI), embeds track cover art and title/artist/album metadata when enabled, renders a live FFmpeg `showfreqs` audio spectrum bar, and adds scale-in emphasis on active lines. All visual layers can be toggled in the Music video workspace and CLI (`--no-visualizer`, `--no-artwork`, `--no-track-details`, `--long-pause-ms`).
+
+Resolved three issues in the fork: clamped `lyric_scenes` lead-in and tail padding so scenes never overlap when `--long-pause-ms` is between 1,000 and 1,450 ms and never exceed track duration, switched landscape-with-artwork ASS margins to asymmetric `(margin_l, margin_r)` so long lyrics remain in the right column without overlapping embedded cover art, and included `project.revision` in the desktop preview cache key so saved timing edits never reuse stale preview renders.
+
+- `uv run --locked --extra tags pytest -q`: 49 passed, including tight-pause scene bounds, disabled visual options, portrait artwork, and long-line column margin checks.
+- `cargo test --locked`: 8 Rust host tests passed.
+- `cargo check --locked -p lyricsync-desktop`: exited 0 for version `0.1.9`.
+- `npm ci --no-fund --no-audit`, `npm test`, and `npm run build` in `apps/desktop`: 12 Vitest tests passed and TypeScript + Vite production build succeeded.
+- NSIS installer packaging and clean Windows VM install checks were not run for `0.1.9` in this fork.

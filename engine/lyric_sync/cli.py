@@ -18,7 +18,7 @@ from .models import MODEL_ID, MODEL_REV, install, model_directory
 from .project import align_project, create_draft, load_project, realign_region, replace_lyrics
 from .subtitles import FORMATS as SUBTITLE_FORMATS
 from .tags import write_mp3_copy
-from .video import PALETTES, SIZES, render_video
+from .video import LONG_PAUSE_MS, PALETTES, SIZES, render_video
 
 MAX_LYRIC_BYTES = 2 * 1024 * 1024
 
@@ -87,6 +87,11 @@ def main(argv=None):
     video.add_argument("--layout", choices=SIZES, default="landscape")
     video.add_argument("--palette", choices=PALETTES, default="midnight")
     video.add_argument("--line-only", action="store_true", help="Show each line in one color")
+    video.add_argument("--no-visualizer", action="store_true", help="Hide the audio spectrum")
+    video.add_argument("--no-artwork", action="store_true", help="Hide embedded cover art")
+    video.add_argument("--no-track-details", action="store_true", help="Hide the track title, artist and album")
+    video.add_argument("--long-pause-ms", type=int, default=LONG_PAUSE_MS,
+                       help="Leave the lyrics area empty during gaps longer than this")
     video.add_argument("--preview-at-ms", type=int, help="Render up to twelve seconds from this position")
     video.add_argument("--allow-partial", action="store_true", help="Omit lines without usable timing")
     video.add_argument("--progress", action="store_true", help="Stream FFmpeg progress records to stdout")
@@ -146,7 +151,9 @@ def main(argv=None):
             with cancellation() as cancel:
                 render_video(project, args.audio or project["audio"]["path"], args.out, layout=args.layout,
                              palette=args.palette, karaoke=not args.line_only, preview_at=args.preview_at_ms,
-                             allow_partial=args.allow_partial, progress=args.progress, cancel=cancel)
+                             allow_partial=args.allow_partial, progress=args.progress, cancel=cancel,
+                             visualizer=not args.no_visualizer, use_artwork=not args.no_artwork,
+                             track_details=not args.no_track_details, long_pause_ms=args.long_pause_ms)
         elif args.command == "draft":
             project, _ = create_draft(args.audio, read_lyrics(args.lyrics), args.language, allow_empty=args.allow_empty)
             sys.stdout.buffer.write(render(project, "json").encode("utf-8"))
