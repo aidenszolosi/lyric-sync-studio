@@ -212,7 +212,7 @@ def realign_project(snapshot, model_path, *, audio, device="cpu", separate=False
         if line["locked"]:
             continue
         start, end = fixed_line_span(line)
-        if start is None:
+        if start is None and end is None:
             reset_timing(line)
         else:
             line["end_ms"] = end

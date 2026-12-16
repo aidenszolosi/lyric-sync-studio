@@ -137,11 +137,12 @@ class Wav2Vec2Backend:
                 continue
             fixed_start, fixed_end = fixed_line_span(line) if request.manual_windows is not None else (None, None)
             timed = [word for word in line["words"] if word["start_ms"] is not None]
-            if timed or fixed_start is not None:
+            if timed or fixed_start is not None or fixed_end is not None:
                 complete = len(timed) == len(line["words"])
-                line.update(start_ms=fixed_start if fixed_start is not None else timed[0]["start_ms"],
+                guessed_start = timed[0]["start_ms"] if timed else line["start_ms"]
+                line.update(start_ms=fixed_start if fixed_start is not None else guessed_start,
                             end_ms=fixed_end if fixed_end is not None else timed[-1]["end_ms"] if timed else None,
-                            source="manual" if fixed_start is not None else "model",
+                            source="manual" if fixed_start is not None or fixed_end is not None else "model",
                             state="aligned" if complete else "uncertain",
                             reason=None if complete else "partially_matched")
             elif line["words"]:

@@ -2,8 +2,10 @@ import json
 import math
 import wave
 
+import numpy as np
 import pytest
 from lyric_sync.anchors import manual_windows
+from lyric_sync import backend
 from lyric_sync.errors import Cancelled, LyricSyncError
 from lyric_sync.exporters import parse_lrc, render, save_new_file
 from lyric_sync.project import create_draft, realign_project, realign_region, replace_lyrics, validate
@@ -95,6 +97,29 @@ def test_manual_windows_distinguish_repeated_words_and_allow_unanchored_line_edg
     draft["vocal_range"]["start_ms"] = 401
     with pytest.raises(LyricSyncError, match="outside the vocal range"):
         realign_project(draft, tmp_path, audio=tmp_path / "unused.wav")
+
+
+@pytest.mark.parametrize("has_evidence", [False, True])
+def test_realign_preserves_a_manually_fixed_end_when_the_start_can_move(draft, tmp_path, monkeypatch, has_evidence):
+    draft = replace_lyrics(draft, "a")
+    line = draft["lines"][0]
+    line.update(start_ms=100, end_ms=700, state="aligned", source="manual", fixed_start=False, fixed_end=True)
+    emissions = np.full((50, 3), -10, dtype=np.float32)
+    emissions[:, 0] = 0
+    if has_evidence:
+        emissions[10:13, 0] = -10
+        emissions[10:13, 2] = 0
+    monkeypatch.setattr(backend.Wav2Vec2Backend, "prepare", lambda *_: (None, None, {"<pad>": 0, "|": 1, "A": 2}))
+    monkeypatch.setattr(backend, "infer", lambda *_: emissions)
+
+    result = realign_project(draft, tmp_path, audio=draft["audio"]["path"])
+
+    aligned = result["lines"][0]
+    assert aligned["end_ms"] == 700
+    assert aligned["fixed_start"] is False
+    assert aligned["fixed_end"] is True
+    assert aligned["source"] == "manual"
+    assert aligned["start_ms"] == (200 if has_evidence else 100)
 
 
 def test_word_selection_keeps_outside_words_and_neighbor_line_limits():
