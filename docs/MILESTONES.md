@@ -25,7 +25,7 @@
 
 - [x] Read-only exact/search, cache and candidate selection
 - [x] Import plain or synced-only lyrics for editing and alignment, with optional publication back to the selected recording
-- [x] Mocked prepare/publish, challenge, revision-bound confirmation and receipts
+- [x] Revision-bound confirmation, challenge and durable receipts verified on a loopback HTTP service, including wrong recording, existing synced version and interrupted POST recovery
 - [x] Windows dev/release packages, in-app runtime and model setup, notices and troubleshooting
 - [x] Exercise packaged first-run provisioning and real alignment with empty caches and no prerequisite tools on PATH
 - [ ] Verify the installer UI on a clean Windows VM
@@ -35,7 +35,11 @@
 
 - [x] Annotated multi-song English baseline, a paired second-model anchor experiment and bounded region realignment
 - [x] Desktop retry with locally separated vocals and preserved manual anchors
-- [ ] Annotated raw-versus-separated benchmark, singing-specific backend, expanded held-out corpus and uncertainty calibration
+- [x] Paired full-mix, separated-vocal and CUDA comparison on four human-annotated excerpts from three songs
+- [x] Desktop review queue, per-line and section pass comparison, bounded selection realignment, repeated-section preview and precision timing controls
+- [x] Linked vocal stem with a manual offset and master audition, interrupted draft recovery, source relink and interrupted model download retry
+- [ ] Time desktop review sessions on several complete recordings, including a missed phrase and repeated chorus
+- [ ] Expand the held-out corpus and calibrate uncertainty. Evaluate any candidate singing backend before shipping it.
 - [x] SRT/VTT/ASS/enhanced LRC/TTML and opt-in MP3 tag copies
 - [x] Coverage, onset/end accuracy, runtime and memory benchmarks
 

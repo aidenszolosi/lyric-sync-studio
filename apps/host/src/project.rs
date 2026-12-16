@@ -278,18 +278,75 @@ impl ProjectStore {
     }
 
     pub fn prepare_candidate(&self, id: &str, candidate_id: &str) -> ProjectResult<Value> {
+        self.prepare_candidate_selection(id, candidate_id, None)
+    }
+
+    pub fn list_alignment_passes(&self, id: &str) -> ProjectResult<Vec<Value>> {
+        let current = self.open_current(id)?.ok_or("Project was not found")?;
+        let mut query = self.connection.prepare(
+            "SELECT id,artifact FROM alignment_candidates
+             WHERE project_id=?1 AND json_extract(artifact,'$.candidate.selection') IS NULL
+             ORDER BY rowid DESC",
+        )?;
+        let mut rows = query.query(params![id])?;
+        let mut seen = HashSet::new();
+        let mut passes = Vec::new();
+        while let Some(row) = rows.next()? {
+            let artifact: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            let signal = artifact["candidate"]["signal"].as_str().unwrap_or("");
+            if matches!(signal, "mix" | "separated_vocals" | "vocal_stem")
+                && same_candidate_inputs(&current, &artifact)
+                && seen.insert(signal.to_owned())
+            {
+                passes.push(serde_json::json!({
+                    "id":row.get::<_, String>(0)?, "signal":signal, "lines":artifact["lines"],
+                    "matched_words":artifact["candidate"]["matched_words"],
+                    "reference_words":artifact["candidate"]["reference_words"],
+                    "preserved_words":artifact["candidate"]["preserved_words"]
+                }));
+                if seen.len() == 3 {
+                    break;
+                }
+            }
+        }
+        Ok(passes)
+    }
+
+    pub fn prepare_candidate_selection(
+        &self,
+        id: &str,
+        candidate_id: &str,
+        selected: Option<&[String]>,
+    ) -> ProjectResult<Value> {
         let (base, encoded): (i64, String) = self.connection.query_row(
             "SELECT base_revision, artifact FROM alignment_candidates WHERE project_id=?1 AND id=?2",
             params![id, candidate_id], |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let current = self.open_current(id)?.ok_or("Project was not found")?;
-        if current["revision"].as_i64() != Some(base) {
+        let revision = current["revision"]
+            .as_i64()
+            .ok_or("Invalid current revision")?;
+        if selected.is_none() && revision != base {
             return Err("This candidate predates saved edits. Run alignment again to use the current revision.".into());
         }
         let data: Value = serde_json::from_str(&encoded)?;
-        let mut merged = merge_timings(&current, &data)?;
+        let selected =
+            selected.map(|items| items.iter().map(String::as_str).collect::<HashSet<_>>());
+        if selected.as_ref().is_some_and(|ids| {
+            ids.is_empty()
+                || ids.iter().any(|id| {
+                    !current["lines"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|line| line["id"].as_str() == Some(*id))
+                })
+        }) {
+            return Err("Select lyric lines from the current project".into());
+        }
+        let mut merged = merge_selected_timings(&current, &data, selected.as_ref())?;
         merged["revision"] =
-            serde_json::json!(base.checked_add(1).ok_or("Revision limit reached")?);
+            serde_json::json!(revision.checked_add(1).ok_or("Revision limit reached")?);
         Ok(merged)
     }
 }
@@ -307,12 +364,27 @@ fn copy_timing(target: &mut Value, estimate: &Value) {
     }
 }
 
+fn same_candidate_inputs(current: &Value, candidate: &Value) -> bool {
+    current["raw_lyrics"] == candidate["raw_lyrics"]
+        && current["audio"]["sha256"] == candidate["audio"]["sha256"]
+        && current["vocal_range"] == candidate["vocal_range"]
+        && current["metadata"]["language"] == candidate["metadata"]["language"]
+        && (candidate["candidate"]["signal"] != "vocal_stem"
+            || current["stem"] == candidate["stem"])
+}
+
+#[cfg(test)]
 fn merge_timings(current: &Value, candidate: &Value) -> ProjectResult<Value> {
+    merge_selected_timings(current, candidate, None)
+}
+
+fn merge_selected_timings(
+    current: &Value,
+    candidate: &Value,
+    selected: Option<&HashSet<&str>>,
+) -> ProjectResult<Value> {
     let mut snapshot = current.clone();
-    if candidate["raw_lyrics"] != current["raw_lyrics"]
-        || candidate["audio"]["sha256"] != current["audio"]["sha256"]
-        || candidate["vocal_range"] != current["vocal_range"]
-    {
+    if !same_candidate_inputs(current, candidate) {
         return Err("Candidate belongs to another recording or lyric revision".into());
     }
     let estimate_lines = candidate["lines"]
@@ -325,6 +397,15 @@ fn merge_timings(current: &Value, candidate: &Value) -> ProjectResult<Value> {
         return Err("Candidate lines do not match the project".into());
     }
     for (line, estimate) in lines.iter_mut().zip(estimate_lines) {
+        if let Some(ids) = selected {
+            let id = line["id"].as_str().ok_or("Invalid line ID")?;
+            if !ids.contains(id) {
+                continue;
+            }
+            if line["id"] != estimate["id"] {
+                return Err("The candidate contains different lyric line IDs".into());
+            }
+        }
         if line["locked"] == true {
             continue;
         }
@@ -349,7 +430,10 @@ fn merge_timings(current: &Value, candidate: &Value) -> ProjectResult<Value> {
             return Err("Candidate words do not match the project".into());
         }
         for (word, guess) in words.iter_mut().zip(estimates) {
-            if word["char_start"] != guess["char_start"] || word["char_end"] != guess["char_end"] {
+            if word["char_start"] != guess["char_start"]
+                || word["char_end"] != guess["char_end"]
+                || (selected.is_some() && word["id"] != guess["id"])
+            {
                 return Err("Candidate word locations do not match the project".into());
             }
             if word["locked"] != true && word["source"] != "manual" {
@@ -566,6 +650,60 @@ mod tests {
         assert_eq!(applied["lines"][0]["words"], initial["lines"][0]["words"]);
         model["lines"][0]["start_ms"] = json!(10);
         assert!(merge_timings(&initial, &model).is_err());
+    }
+
+    #[test]
+    fn retains_both_passes_and_applies_only_selected_lines_after_an_interruption() {
+        let mut db = ProjectStore::migrate(Connection::open_in_memory().unwrap()).unwrap();
+        let mut initial = fixture();
+        let selected_id = "8a320f70-e6a4-4815-87b9-ae67ddb97953";
+        let mut second = initial["lines"][0].clone();
+        second["id"] = json!(selected_id);
+        second["locked"] = json!(false);
+        second["source"] = json!("model");
+        second["start_ms"] = json!(720);
+        second["end_ms"] = json!(950);
+        second["words"][0]["id"] = json!("589479ca-1cb8-469f-968f-85c7cd6010f2");
+        second["words"][0]["locked"] = json!(false);
+        second["words"][0]["source"] = json!("model");
+        second["words"][0]["start_ms"] = json!(720);
+        second["words"][0]["end_ms"] = json!(950);
+        initial["lines"].as_array_mut().unwrap().push(second);
+        initial["raw_lyrics"] = json!("😀 Hello\n😀 Hello");
+        db.save_revision(&initial, 0).unwrap();
+
+        let mut model = initial.clone();
+        model["candidate"] = json!({"signal": "separated_vocals"});
+        model["lines"][1]["start_ms"] = json!(780);
+        model["lines"][1]["words"][0]["start_ms"] = json!(780);
+        db.start_job("vocals", ID, 1).unwrap();
+        db.complete_alignment("vocals", ID, 1, &model).unwrap();
+        model["candidate"] = json!({"signal": "mix"});
+        for index in 0..61 {
+            let id = format!("mix-{index}");
+            db.start_job(&id, ID, 1).unwrap();
+            db.complete_alignment(&id, ID, 1, &model).unwrap();
+        }
+
+        initial["revision"] = json!(2);
+        initial["lines"][0]["end_ms"] = json!(705);
+        db.save_revision(&initial, 1).unwrap();
+        db.start_job("interrupted", ID, 2).unwrap();
+        db.recover_interrupted_jobs().unwrap();
+        assert!(db
+            .complete_alignment("interrupted", ID, 2, &initial)
+            .is_err());
+        assert_eq!(db.open_current(ID).unwrap(), Some(initial.clone()));
+        let passes = db.list_alignment_passes(ID).unwrap();
+        assert_eq!(passes.len(), 2);
+        assert_eq!(passes[0]["id"], "mix-60");
+        assert_eq!(passes[1]["id"], "vocals");
+        let merged = db
+            .prepare_candidate_selection(ID, "vocals", Some(&[selected_id.into()]))
+            .unwrap();
+        assert_eq!(merged["lines"][0], initial["lines"][0]);
+        assert_eq!(merged["lines"][1]["start_ms"], 780);
+        assert_eq!(merged["revision"], 3);
     }
 
     #[test]

@@ -165,3 +165,67 @@ Recording-first search sends title, artist and album through stable LRCLIB v1. A
 The host stores the prepared payload before requesting a token. A successful response, a rejection, and a connection loss have distinct outcomes. An interrupted receipt remains available after reopening the project. A read-only check verifies the exact saved payload, using the stable record ID for a linked recording.
 
 The loopback HTTP tests exercised album search, plain-to-synced publication, wrong target identity, an existing synced version, a rejected request and a disconnected POST. After the test service exposed the accepted revision, a GET verified the interrupted submission without a second POST. Python passed 41 tests. The Rust host and frontend passed 7 each. Public write tests used the loopback service.
+
+An additional end-to-end loopback test imported a plain draft for the CC0 singing fixture, corrected the text and ran the local CPU engine. It aligned 13 of 16 words and all four lines. The service dropped the POST response, and a later lookup verified the outgoing four timed lines and edited lyrics with exactly one POST. No lyrics or audio were sent to the live provider.
+
+The unsigned 0.1.5 Windows installer is 14,072,925 bytes and has SHA-256 `3bfbca4fdc4747776905c95ff05572c89907c0e16f2929f3f426f01d7b302c03`. The packaged LRCLIB engine matched the release commit `bea50f8`.
+
+## 2026-12-16
+
+### Windows 0.1.6 timing and alignment preview
+
+The editor keeps the newest compatible full-mix and separated-vocal timings for the same lyric document, recording and vocal range. It compares both on the master waveform and applies the chosen pass to a line or section. The review queue flags untimed or uncertain lines, gaps of at least six seconds, and pass differences of at least 250 ms. Each queue item can loop its local audio and supports **Accept & Next** with `A`. Shift-click sets a line range. A word range can be retried inside neighboring manual anchors, and a selected repeated section can preview and apply its relative timings at a marked target. The editor adds a focused waveform, adjustable keyboard nudges for either edge and two playhead marks for a word.
+
+The project can link a user-supplied vocal WAV or other supported audio and set the signed offset in milliseconds. Audition switches between master and stem at the master position. Alignment rechecks the stored fingerprint and maps the stem onto the master sample clock. The model runs locally. CPU stays the desktop default. The editor suggests trying vocal separation when the full mix leaves at least three words and at least a quarter of the reference untimed. Those cutoffs are product heuristics and need calibration on more recordings.
+
+A test using real CTC emissions from the licensed singing fixture produced a scoped word retry while keeping surrounding words and lines unchanged. A local test crop with a 17-second stem offset placed the same words at the same master times. The model download test exercised an interrupted transfer, a preserved verified file and a successful retry. The host regression test completed 61 full-mix candidates after a separated pass, interrupted a later job, and applied the earlier separated timing to a selected line while retaining the surrounding manual lines. The app reopens compatible journaled drafts and checks the original audio fingerprint before restoring playback permission.
+
+#### Paired alignment benchmark
+
+The [three-song test set](../benchmarks/README.md#paired-alignment-test-set) uses the published JamendoLyrics human annotations. The desktop host was an Intel i5-11400F with an RTX 3060 (12 GiB, driver 621.47). CPU used the pinned Wav2Vec2 engine and HTDemucs on Windows. CUDA full-mix trials used PyTorch 2.7.0+cu126 separately from the desktop runtime. The table gives absolute error median and P95 for timestamps the models returned, followed by P95 end error. RAM is peak process working set. CUDA figures additionally show peak PyTorch VRAM reservation. Each isolated Wav2Vec2 run includes preprocessing and model setup. CPU separated wall time includes stem extraction.
+
+| Recording type and pass | Timed lines | Timed words | Line onset med / P95 ms | Word onset med / P95 ms | Line / word end P95 ms | Wall s | RAM / VRAM MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Dense R&B · CPU mix | 5/5 | 20/26 | 184 / 1852 | 89 / 918 | 2120 / 991 | 62.1 | 745 / — |
+| Dense R&B · CPU vocals | 5/5 | 22/26 | 91 / 152 | 58 / 202 | 1276 / 238 | 117.7 | 1041 / — |
+| Dense R&B · CUDA mix | 5/5 | 21/26 | 184 / 2732 | 91 / 2635 | 1112 / 969 | 23.9 | 1017 / 958 |
+| Fast delivery · CPU mix | 5/5 | 15/45 | 1409 / 2297 | 1078 / 1718 | 1804 / 1999 | 42.4 | 708 / — |
+| Fast delivery · CPU vocals | 5/5 | 26/45 | 104 / 1594 | 219 / 1530 | 851 / 1435 | 79.8 | 1069 / — |
+| Fast delivery · CUDA mix | 5/5 | 15/45 | 1409 / 2297 | 1078 / 1718 | 1804 / 1999 | 23.4 | 1018 / 692 |
+| Stripped, long intro · CPU mix | 5/5 | 28/28 | 646 / 14257 | 125 / 3217 | 1443 / 1239 | 50.0 | 978 / — |
+| Stripped, long intro · CPU vocals | 4/5 | 26/28 | 201 / 582 | 121 / 250 | 169 / 238 | 145.8 | 1048 / — |
+| Stripped, long intro · CUDA mix | 5/5 | 28/28 | 646 / 14257 | 125 / 3217 | 1443 / 1239 | 21.7 | 1019 / 954 |
+| Indie · CPU mix | 3/5 | 12/40 | 180 / 7465 | 36 / 3823 | 10962 / 3972 | 44.2 | 1089 / — |
+| Indie · CPU vocals | 5/5 | 36/40 | 74 / 11938 | 52 / 255 | 1013 / 377 | 175.9 | 1085 / — |
+| Indie · CUDA mix | 3/5 | 12/40 | 180 / 7465 | 36 / 3823 | 10962 / 3972 | 27.5 | 993 / 1370 |
+
+Separation increased coverage by 11 words in fast delivery and 24 in the indie excerpt. The stripped excerpt kept two more timed words in the full mix, while the separated pass had a smaller onset tail error. The indie vocals had an almost 12-second P95 line-onset error despite better word coverage. The RTX full-mix trial was 1.6–2.6 times faster than CPU at these excerpt lengths. Dense mix output changed on CUDA and three other excerpts kept the same coverage and timestamps. These short trials do not establish a minimum GPU size or predict review time on a full recording.
+
+#### Singing-specific comparison
+
+The MIT-licensed LyricsAlignment-Multilingual code and its repository checkpoint ran on the same corpus in a scratch environment. The checkout was `ca1a3923d6c8bf7d20eefa1080f3f104a6173d38` and `checkpoint_Baseline` had SHA-256 `d541bde0a0e2759c5eac1ee7b70e06169a2aada504bc2359a98c7de4344d4dfe`. The upstream example expects Python 3.9 and pre-separated vocals. The local experiment used Python 3.12.7, UTF-8 mode on Windows, PyTorch and TorchAudio 2.7.0+cu126, Phonemizer 3.3.0 with eSpeak NG, and a current librosa build. Reference words were phonemized in order without their annotated times. The model's forced decoder returns a timestamp for every word. Coverage here counts those outputs even where the error is several seconds. [Upstream model and code](https://github.com/jhuang448/LyricsAlignment-Multilingual/tree/ca1a3923d6c8bf7d20eefa1080f3f104a6173d38)
+
+All cases returned five timed lines. Word totals match the test set above. Vocal inputs came from the same pinned HTDemucs model and were saved as mono PCM16 WAV before the run. Model wall time here excludes stem extraction. RAM is a running process peak, including earlier excerpts in that run. GPU reservation was reset before each excerpt.
+
+| Recording type and pass | Line onset med / P95 ms | Word onset med / P95 ms | Line / word end P95 ms | Wall s | RAM / VRAM MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dense R&B · mix | 5365 / 8736 | 2152 / 8774 | 7651 / 8773 | 3.04 | 1095 / 294 |
+| Dense R&B · vocals | 103 / 137 | 61 / 140 | 2811 / 705 | 2.81 | 1093 / 294 |
+| Fast delivery · mix | 6182 / 7688 | 5828 / 7317 | 6601 / 7286 | 1.55 | 1109 / 294 |
+| Fast delivery · vocals | 4057 / 7549 | 1424 / 7317 | 5786 / 7220 | 0.85 | 1100 / 294 |
+| Stripped, long intro · mix | 132 / 1986 | 142 / 211 | 635 / 564 | 2.26 | 1123 / 578 |
+| Stripped, long intro · vocals | 78 / 186 | 135 / 194 | 1800 / 788 | 1.36 | 1113 / 578 |
+| Indie · mix | 12133 / 25733 | 9320 / 15128 | 13186 / 15011 | 3.32 | 1128 / 958 |
+| Indie · vocals | 67 / 190 | 40 / 155 | 1313 / 729 | 2.51 | 1124 / 958 |
+
+The singing model was promising on the separated dense and indie recordings. It displaced many fast words by seconds and produced large mix errors on three cases. Wav2Vec2 stays the desktop default while this checkpoint needs broader validation and separate weight licensing review.
+
+The SingAlign model card lists noncommercial checkpoint terms. Its linked toolkit repository returned `Repository not found`. The experiment used the runnable LyricsAlignment-Multilingual checkpoint. Neither alternative is bundled. [SingAlign model card](https://huggingface.co/pymaster/SingAlign)
+
+#### Verification and outstanding gates
+
+- `uv run --locked --extra tags pytest -q` passed 43 tests. `cargo test --locked` passed eight Rust host tests. The frontend passed nine tests and built in production mode.
+- The managed runtime upgrade test started from 0.1.4 and installed 0.1.6 from extracted NSIS resources under `UV_OFFLINE=1`, with Python, the dependencies and FFmpeg available only in the isolated test cache or runtime. The installed runtime reported the engine, tools and model ready.
+- The Windows app reached its setup screen against an isolated workspace. Timing review stopwatches for a missed phrase, a whole track and a repeated section are pending. The installer still needs a clean Windows VM install check.
+
+The unsigned x64 NSIS preview is 14,088,155 bytes with SHA-256 `326a4ed8d60fe6424b50b0dea32b15751bec996425b9f3748526ca61acc2ac11`. The extracted alignment engine, setup, publication module and lock file matched the source files.

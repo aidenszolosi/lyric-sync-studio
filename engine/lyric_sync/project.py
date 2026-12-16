@@ -9,6 +9,7 @@ from importlib.resources import files
 from pathlib import Path
 from uuid import uuid4
 
+import numpy as np
 from jsonschema import Draft202012Validator, FormatChecker
 
 from .anchors import fixed_line_span, manual_windows
@@ -16,6 +17,7 @@ from .audio import RATE, decode, file_sha256, probe
 from .backend import AlignmentRequest, Wav2Vec2Backend
 from .errors import LyricSyncError, check_cancel
 from .separation import SEPARATOR_ID, SEPARATOR_REV, SEPARATOR_SHA256, separate_vocals
+from .selection import selected_lines
 from .text import LINE_BREAK, parse
 
 SCHEMA = json.loads(files("lyricsync_schema").joinpath("project-v1.json").read_text(encoding="utf-8"))
@@ -188,7 +190,8 @@ def reset_timing(item):
     item.pop("fixed_end", None)
 
 
-def realign_project(snapshot, model_path, *, audio, device="cpu", separate=False, progress=lambda *_: None,
+def realign_project(snapshot, model_path, *, audio, device="cpu", separate=False, stem_audio=None, selection=None,
+                    progress=lambda *_: None,
                     cancel=lambda: False):
     """Build a candidate on the current revision with manual boundaries as hard constraints."""
     validate(snapshot)
@@ -199,6 +202,9 @@ def realign_project(snapshot, model_path, *, audio, device="cpu", separate=False
         raise LyricSyncError("invalid_region", "Choose at least 25 ms of audio between the vocal markers.")
     result = deepcopy(snapshot)
     lines = result["lines"]
+    temporary = []
+    if selection is not None:
+        lines, start_ms, end_ms, temporary = selected_lines(lines, selection, start_ms, end_ms)
     bounds = manual_windows(lines, start_ms, end_ms)
     if not bounds:
         raise LyricSyncError("no_editable_words", "All words are timed manually or locked. Release a word's timing or unlock a line to realign it.")
@@ -222,7 +228,24 @@ def realign_project(snapshot, model_path, *, audio, device="cpu", separate=False
     after = min(len(samples), end_ms * RATE // 1000)
     signal = "mix"
     signal_sha256 = asset["sha256"]
-    if separate:
+    if stem_audio is not None:
+        if separate or "stem" not in snapshot:
+            raise LyricSyncError("invalid_stem", "Choose a verified vocal stem for this project.")
+        progress("decoding_vocal_stem", None)
+        stem_asset, _, vocals = read_signal(stem_audio, cancel)
+        supplied = snapshot["stem"]
+        if stem_asset["sha256"] != supplied["sha256"]:
+            raise LyricSyncError("source_changed", "The vocal stem changed. Relink the original stem.")
+        offset = supplied["offset_ms"] * RATE // 1000
+        overlap_start = max(first, offset)
+        overlap_end = min(after, offset + len(vocals))
+        if overlap_start >= overlap_end:
+            raise LyricSyncError("invalid_stem", "The stem does not cover this range. Check its offset.")
+        samples = np.zeros(after - first, dtype=np.float32)
+        samples[overlap_start - first:overlap_end - first] = vocals[overlap_start - offset:overlap_end - offset]
+        signal = "vocal_stem"
+        signal_sha256 = stem_asset["sha256"]
+    elif separate:
         del samples
         samples = separate_vocals(audio, first=first, after=after, progress=progress, cancel=cancel)
         current = Path(audio).stat()
@@ -242,10 +265,18 @@ def realign_project(snapshot, model_path, *, audio, device="cpu", separate=False
         candidate.provenance["separator"] = {
             "model": SEPARATOR_ID, "revision": SEPARATOR_REV, "weights_sha256": SEPARATOR_SHA256,
         }
+    if stem_audio is not None:
+        candidate.provenance["stem_offset_ms"] = snapshot["stem"]["offset_ms"]
+        if overlap_start != first or overlap_end != after:
+            candidate.provenance["warnings"].append("The supplied vocal stem covers only part of the alignment range.")
     candidate.provenance["vocal_range"] = {"start_ms": start_ms, "end_ms": end_ms}
     candidate.provenance["preserved_words"] = sum(
         word["start_ms"] is not None and word["id"] not in bounds for line in lines for word in line["words"]
     )
+    if selection is not None:
+        candidate.provenance["selection"] = selection
+        for word in temporary:
+            word["locked"] = False
     result["candidate"] = candidate.provenance
     check_cancel(cancel)
     return validate(result)

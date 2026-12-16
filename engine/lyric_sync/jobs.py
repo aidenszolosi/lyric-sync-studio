@@ -49,6 +49,7 @@ def align_job(manifest_path, configured_model_path, progress, cancel):
         device = spec.get("device", "cpu")
         offset = spec.get("stem_offset_ms", 0)
         separate = spec.get("separate_vocals", False)
+        selection = spec.get("selection")
         if (not isinstance(language, str) or device not in ("cpu", "cuda") or type(offset) is not int
                 or type(separate) is not bool):
             raise ValueError()
@@ -67,7 +68,8 @@ def align_job(manifest_path, configured_model_path, progress, cancel):
             raise ValueError()
         if "snapshot" in paths and paths["snapshot"] != manifest_path.with_name("snapshot.json"):
             raise ValueError()
-        if separate and ("snapshot" not in paths or "stem" in paths or offset):
+        if ((separate or selection is not None) and "snapshot" not in paths
+                or (separate and "stem" in paths) or ("snapshot" in paths and offset)):
             raise ValueError()
     except (KeyError, UnicodeError, ValueError, OSError) as exc:
         raise LyricSyncError("invalid_job", "Job manifest must specify canonical local audio and lyrics paths.") from exc
@@ -88,7 +90,8 @@ def align_job(manifest_path, configured_model_path, progress, cancel):
         except (ValueError, UnicodeError) as exc:
             raise LyricSyncError("invalid_job", "The saved project must match the job reference lyrics.") from exc
         snapshot = realign_project(
-            base, model, audio=paths["audio"], device=device, separate=separate, progress=progress, cancel=cancel,
+            base, model, audio=paths["audio"], device=device, separate=separate, stem_audio=paths.get("stem"), selection=selection,
+            progress=progress, cancel=cancel,
         )
     else:
         snapshot = align_project(

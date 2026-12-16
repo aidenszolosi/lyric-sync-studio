@@ -3,9 +3,12 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import WaveSurfer from "wavesurfer.js";
 import Regions from "wavesurfer.js/dist/plugins/regions.esm.js";
 import type { Timing, VocalRange } from "./types";
+import type { PlaybackWindow } from "./timingReview";
 
 export type Transport = {
   toggle: () => void;
+  play: (ms: number) => void;
+  pause: () => void;
   seek: (ms: number) => void;
   time: () => number;
   rate: (speed: number) => void;
@@ -19,6 +22,9 @@ type Props = {
   vocalRange: VocalRange | undefined;
   speed: number;
   loop: boolean;
+  reviewLoop?: PlaybackWindow;
+  focusWindow?: PlaybackWindow;
+  comparison?: { label: string; line: Timing; color: string }[];
   zoom: number;
   controls: RefObject<Transport | null>;
   onTime: (ms: number) => void;
@@ -27,7 +33,7 @@ type Props = {
 };
 
 export function Waveform(props: Props) {
-  const { projectId, media, duration, controls, selected, vocalRange, zoom, speed } = props;
+  const { projectId, media, duration, controls, selected, vocalRange, zoom, speed, focusWindow, comparison } = props;
   const container = useRef<HTMLDivElement>(null);
   const player = useRef<WaveSurfer | null>(null);
   const regions = useRef<ReturnType<typeof Regions.create> | null>(null);
@@ -51,14 +57,19 @@ export function Waveform(props: Props) {
     regions.current = plugin;
     controls.current = {
       toggle: () => { void wave.playPause().catch((error) => setProblem(String(error))); },
+      play: (ms) => { void wave.play(ms / 1000).catch((error) => setProblem(String(error))); },
+      pause: () => wave.pause(),
       seek: (ms) => wave.setTime(Math.max(0, Math.min(ms / 1000, wave.getDuration()))),
       time: () => Math.round(wave.getCurrentTime() * 1000),
       rate: (value) => wave.setPlaybackRate(value),
     };
     function tick(seconds: number) {
       const line = current.current.selected;
-      if (current.current.loop && line && line.start_ms !== null && line.end_ms !== null && seconds * 1000 >= line.end_ms) {
-        wave.setTime(line.start_ms / 1000);
+      const review = current.current.reviewLoop;
+      const window = review ?? (current.current.loop && line?.start_ms != null && line.end_ms !== null
+        ? { start: line.start_ms, end: line.end_ms } : undefined);
+      if (wave.isPlaying() && window && seconds * 1000 >= window.end) {
+        wave.setTime(window.start / 1000);
         return;
       }
       current.current.onTime(Math.round(seconds * 1000));
@@ -86,8 +97,14 @@ export function Waveform(props: Props) {
   }, [projectId, media, duration, controls]);
 
   useEffect(() => {
-    if (ready) player.current?.zoom(zoom);
-  }, [ready, zoom]);
+    const wave = player.current;
+    if (!ready || !wave) return;
+    if (focusWindow) {
+      const seconds = Math.max(1, (focusWindow.end - focusWindow.start) / 1000);
+      wave.zoom(Math.min(800, wave.getWidth() / seconds));
+      wave.setScrollTime(focusWindow.start / 1000);
+    } else wave.zoom(zoom);
+  }, [ready, zoom, focusWindow]);
 
   useEffect(() => {
     if (ready) player.current?.setPlaybackRate(speed);
@@ -112,7 +129,13 @@ export function Waveform(props: Props) {
         drag: !selected.locked, resize: !selected.locked && selected.end_ms !== null,
       });
     }
-  }, [ready, selected, vocalRange]);
+    for (const { label, line, color } of comparison ?? []) {
+      if (line.start_ms !== null) {
+        plugin.addRegion({ id: label, start: line.start_ms / 1000, content: label,
+          color, drag: false, resize: false });
+      }
+    }
+  }, [ready, selected, vocalRange, comparison]);
 
   return <div className="wave-panel">
     <div ref={container} className="waveform" aria-label="Audio waveform" />

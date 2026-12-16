@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { atOrBefore, editWord, markLineAt, mergeWithNext, moveLine, offsetLines, releaseTiming, setVocalBoundary,
   splitLine, useEditor } from "../src/timeline";
 import type { Line, Project, Timing } from "../src/types";
+import { copySectionTiming, reviewItems } from "../src/timingReview";
 
 const timing = (id: string, text: string, start: number, end: number): Timing => ({
   id, text, start_ms: start, end_ms: end, state: "aligned", source: "model", reason: null, locked: false, confidence: null,
@@ -102,5 +103,32 @@ describe("timeline edits", () => {
     expect(marked.lines[0]).toMatchObject({ start_ms: 410, end_ms: 760, fixed_start: false, fixed_end: false });
     expect(marked.lines[0].words[1]).toMatchObject({ start_ms: 410, end_ms: 760, source: "manual" });
     expect(releaseTiming(marked, "first", "blue").lines[0].words[1].start_ms).toBeNull();
+  });
+
+  it("queues candidate disagreements and loops on the shared recording", () => {
+    const project = fixture();
+    const passes = [
+      { id: "raw", signal: "mix" as const, lines: project.lines },
+      { id: "vocals", signal: "separated_vocals" as const, lines: [
+        { ...project.lines[0], start_ms: 400 }, project.lines[1],
+      ] },
+    ];
+    expect(reviewItems(project, passes)).toEqual([{
+      lineId: "first", reasons: ["Passes disagree"], playback: { start: 0, end: 1600 },
+    }]);
+  });
+
+  it("previews relative line and word positions for a later repeated section", () => {
+    const project = fixture();
+    const first = project.lines[0];
+    project.lines[1] = { ...first, id: "repeat", start_ms: 1000, end_ms: 1700,
+      words: first.words.map((word) => ({ ...word, id: `repeat-${word.id}`, start_ms: word.start_ms! + 900,
+        end_ms: word.end_ms! + 900 })) };
+    project.raw_lyrics = `${first.text}\n${first.text}`;
+    const preview = copySectionTiming(project, "first", "first", "repeat", 1120);
+    expect(project.lines[1].start_ms).toBe(1000);
+    expect(preview.replacement[0].start_ms).toBe(1120);
+    expect(preview.replacement[0].words[1].start_ms).toBe(1450);
+    expect(() => copySectionTiming(project, "first", "first", "repeat", 200)).toThrow("overlap");
   });
 });

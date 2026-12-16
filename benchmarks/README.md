@@ -1,4 +1,4 @@
-# English singing spike
+# English singing benchmark
 
 Use the local copy of **Bad Side** by **Rxbyn** (CC BY 3.0). JamendoLyrics supplies human annotations. Audio and lyric CSVs can be fetched for evaluation locally. This repository does not bundle that recording or its lyrics.
 
@@ -18,6 +18,19 @@ Leave out `--first-lines` for a full recording. The excerpt keeps the opening in
 ## Stripped pop mix
 
 The second recording is **Feel (Stripped)** by **Cortez** (CC BY 3.0) from the same pinned corpus. Use `subsets/en/mp3/Cortez_-_Feel__Stripped_.mp3` (SHA-256 `beefa48e4520bb290e739faa7c0a91e4e7296fb239577966b2129934ccf86b31`) and the corresponding `Cortez_-_Feel__Stripped_.csv` line and word annotations. See the [results and caveats](../docs/IMPLEMENTATION_STATUS.md#m1-local-core). [Jamendo recording](https://www.jamendo.com/track/1481500/feel-stripped)
+
+## Paired alignment test set
+
+Use the original human annotations for each recording at the pinned dataset revision above. The third recording, **Is It Right?** by **Lower Loveday**, is CC BY-SA according to the corpus. Use `subsets/en/mp3/Lower_Loveday_-_Is_It_Right_.mp3` (SHA-256 `84e344829620711e39f9c189f15671f7ffd184946cf03e269c23c6061c05e1eb`) and the corresponding `.csv` files from `annotations/lines` and `annotations/words`. [Jamendo recording](https://www.jamendo.com/track/1559614/is-it-right)
+
+| Case | Recording | Annotated lines | Reference words | Audio under test |
+| --- | --- | ---: | ---: | ---: |
+| Dense R&B mix | Bad Side | 1–5 | 26 | 25.671 s |
+| Fast delivery, 4.4 reference words per second across the lyric span | Bad Side | 60–64 | 45 | 12.963 s |
+| Stripped vocals with a 19.7 s instrumental intro | Feel (Stripped) | 1–5 | 28 | 39.919 s |
+| Indie mix | Is It Right? | 1–5 | 40 | 54.893 s |
+
+Use `--begin-line 60 --first-lines 5` for fast delivery and `--first-lines 5` for the other cases. A noninitial excerpt includes 8 seconds of lead audio by default. Every timestamp is scored on the original recording clock. Run each case with `--signal mix` and `--signal separated` on the CPU after installing the optional local vocal separator. Use `--device cuda --signal mix` with the verified experimental CUDA build. The report gives line and word onset and end coverage, median and P95 absolute errors, wall time, and peak working set or CUDA memory reservation. Error statistics cover only returned timestamps, so compare them alongside coverage. See the [measured results](../docs/IMPLEMENTATION_STATUS.md#windows-016-timing-and-alignment-preview).
 
 ## Optional second-model comparison
 

@@ -3,6 +3,7 @@
 mod jobs;
 mod lrclib;
 mod setup;
+mod stems;
 mod supervisor;
 
 use lyricsync_host::project::{self, ProjectStore};
@@ -201,16 +202,34 @@ fn list_projects(studio: State<'_, Studio>) -> AppResult<Vec<Value>> {
 }
 
 #[tauri::command]
-fn open_project(studio: State<'_, Studio>, id: String) -> AppResult<Opened> {
-    let snapshot = get_snapshot(&studio, &id)?;
-    let media = studio
-        .sources
-        .lock()
-        .map_err(err)?
-        .get(&id)
-        .filter(|path| path.is_file())
-        .cloned();
-    Ok(Opened { snapshot, media })
+async fn open_project(app: AppHandle, id: String) -> AppResult<Opened> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let studio = app.state::<Studio>();
+        let snapshot = get_snapshot(&studio, &id)?;
+        let media = studio
+            .sources
+            .lock()
+            .map_err(err)?
+            .get(&id)
+            .filter(|path| path.is_file())
+            .cloned();
+        if media.is_none() {
+            if let Some(path) = snapshot["audio"]["path"]
+                .as_str()
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+            {
+                if path.is_file()
+                    && media_hash(&path).ok().as_deref() == snapshot["audio"]["sha256"].as_str()
+                {
+                    return permit_audio(&app, &studio, &snapshot, path);
+                }
+            }
+        }
+        Ok(Opened { snapshot, media })
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -353,6 +372,73 @@ fn save_revision(studio: State<'_, Studio>, snapshot: Value, expected: i64) -> A
         return Err("Use the native audio picker to change the project source.".into());
     }
     db.save_revision(&snapshot, expected).map_err(err)
+}
+
+#[tauri::command]
+fn journal_draft(
+    studio: State<'_, Studio>,
+    snapshot: Value,
+    expected: i64,
+    sequence: i64,
+) -> AppResult<()> {
+    let id = snapshot["project_id"]
+        .as_str()
+        .ok_or("Missing project ID.")?;
+    if snapshot.to_string().len() as u64 > MAX_PROJECT_BYTES {
+        return Err("Project exceeds 16 MiB.".into());
+    }
+    let mut store = studio.store.lock().map_err(err)?;
+    let current = store
+        .open_current(id)
+        .map_err(err)?
+        .ok_or("Project was not found.")?;
+    if current["revision"].as_i64() != Some(expected)
+        || current["audio"] != snapshot["audio"]
+        || current["stem"] != snapshot["stem"]
+    {
+        return Ok(());
+    }
+    let key = format!("draft/v1/{id}");
+    if let Some(pending) = store.get_setting(&key).map_err(err)? {
+        if pending["base"].as_i64() == Some(expected)
+            && pending["sequence"]
+                .as_i64()
+                .is_some_and(|seen| seen >= sequence)
+        {
+            return Ok(());
+        }
+    }
+    store
+        .put_setting(
+            &key,
+            &json!({"base": expected, "sequence": sequence, "snapshot": snapshot}),
+        )
+        .map_err(err)
+}
+
+#[tauri::command]
+fn recover_draft(studio: State<'_, Studio>, id: String) -> AppResult<Option<Value>> {
+    let store = studio.store.lock().map_err(err)?;
+    let current = store
+        .open_current(&id)
+        .map_err(err)?
+        .ok_or("Project was not found.")?;
+    let Some(pending) = store.get_setting(&format!("draft/v1/{id}")).map_err(err)? else {
+        return Ok(None);
+    };
+    let draft = &pending["snapshot"];
+    if pending["base"] != current["revision"]
+        || draft["project_id"] != current["project_id"]
+        || draft["audio"] != current["audio"]
+        || draft["stem"] != current["stem"]
+        || draft == &current
+    {
+        return Ok(None);
+    }
+    project::validate(draft).map_err(err)?;
+    let mut draft = draft.clone();
+    draft["revision"] = current["revision"].clone();
+    Ok(Some(draft))
 }
 
 #[tauri::command]
@@ -562,7 +648,13 @@ fn main() {
             import_project,
             create_project,
             relink_audio,
+            stems::link_vocal_stem,
+            stems::set_vocal_stem_offset,
+            stems::unlink_vocal_stem,
+            stems::vocal_stem_preview,
             save_revision,
+            journal_draft,
+            recover_draft,
             get_waveform,
             export_project,
             preview_export,
@@ -572,6 +664,7 @@ fn main() {
             jobs::start_job,
             jobs::cancel_job,
             jobs::apply_candidate,
+            jobs::list_alignment_passes,
             lrclib::lrclib_lookup,
             lrclib::lrclib_search,
             lrclib::lrclib_import_timings,

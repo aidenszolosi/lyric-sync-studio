@@ -10,11 +10,20 @@ pub async fn start_job(
     app: AppHandle,
     id: String,
     separate_vocals: Option<bool>,
+    selection: Option<serde_json::Value>,
+    use_stem: Option<bool>,
 ) -> AppResult<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let separate_vocals = separate_vocals.unwrap_or_default();
         let studio = app.state::<Studio>();
         let snapshot = get_snapshot(&studio, &id)?;
+        let stem = if use_stem.unwrap_or_default() {
+            if separate_vocals {
+                return Err("Choose either the vocal stem or automatic separation.".into());
+            }
+            Some(super::stems::verified_path(&snapshot)?)
+        } else { None };
+        let expected_signal = if stem.is_some() { "vocal_stem" } else if separate_vocals { "separated_vocals" } else { "mix" };
         let base = snapshot["revision"].as_i64().ok_or("Invalid project revision")?;
         let source = studio.sources.lock().map_err(err)?.get(&id).cloned()
             .ok_or("Link the source audio before aligning.")?;
@@ -43,7 +52,7 @@ pub async fn start_job(
             fs::write(&snapshot_path, snapshot.to_string()).map_err(err)?;
             fs::write(&manifest, json!({"v":1, "audio":dunce::canonicalize(source).map_err(err)?,
                 "lyrics":reference, "snapshot":snapshot_path, "language":snapshot["metadata"]["language"],
-                "device":"cpu", "separate_vocals":separate_vocals}).to_string()).map_err(err)?;
+                "device":"cpu", "separate_vocals":separate_vocals, "selection":selection, "stem":stem}).to_string()).map_err(err)?;
             studio.store.lock().map_err(err)?.start_job(&job_id, &id, base).map_err(err)?;
             let run = (|| {
                 supervisor::align(&root, &job_id, &manifest, &cancelled, |message| {
@@ -59,7 +68,8 @@ pub async fn start_job(
                 }
                 if !artifact["candidate"]["vocal_range"].is_object()
                     || artifact["vocal_range"] != snapshot["vocal_range"]
-                    || artifact["candidate"]["signal"] != if separate_vocals { "separated_vocals" } else { "mix" }
+                    || artifact["candidate"]["signal"] != expected_signal
+                    || &artifact["candidate"]["selection"] != selection.as_ref().unwrap_or(&serde_json::Value::Null)
                 {
                     return Err("The local engine did not apply the project timing constraints. Update it in Setup.".into());
                 }
@@ -94,11 +104,27 @@ pub fn apply_candidate(
     studio: State<'_, Studio>,
     id: String,
     candidate: String,
+    selected: Option<Vec<String>>,
 ) -> AppResult<Opened> {
     let mut store = studio.store.lock().map_err(err)?;
-    let snapshot = store.prepare_candidate(&id, &candidate).map_err(err)?;
+    let snapshot = store
+        .prepare_candidate_selection(&id, &candidate, selected.as_deref())
+        .map_err(err)?;
     let prior = snapshot["revision"].as_i64().ok_or("Invalid revision.")? - 1;
     store.save_revision(&snapshot, prior).map_err(err)?;
     let media = studio.sources.lock().map_err(err)?.get(&id).cloned();
     Ok(Opened { snapshot, media })
+}
+
+#[tauri::command]
+pub fn list_alignment_passes(
+    studio: State<'_, Studio>,
+    id: String,
+) -> AppResult<Vec<serde_json::Value>> {
+    studio
+        .store
+        .lock()
+        .map_err(err)?
+        .list_alignment_passes(&id)
+        .map_err(err)
 }

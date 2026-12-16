@@ -13,6 +13,7 @@ import numpy as np
 from lyric_sync.audio import RATE, decode, file_sha256
 from lyric_sync.backend import AlignmentRequest, Wav2Vec2Backend
 from lyric_sync.models import model_directory
+from lyric_sync.separation import separate_vocals
 from lyric_sync.text import parse
 
 
@@ -72,20 +73,39 @@ def main():
     cli.add_argument("line_csv", type=Path)
     cli.add_argument("word_csv", type=Path)
     cli.add_argument("--first-lines", type=int)
+    cli.add_argument("--begin-line", type=int, default=1, help="One-based first annotated line for an excerpt")
+    cli.add_argument("--lead-seconds", type=float, default=8, help="Audio before a noninitial excerpt")
+    cli.add_argument("--signal", choices=["mix", "separated"], default="mix")
     cli.add_argument("--model-dir", type=Path, default=model_directory())
     cli.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     cli.add_argument("--whisper-base-en", type=Path, help="Optional official local Whisper checkpoint for phrase hints")
     args = cli.parse_args()
     started = perf_counter()
     samples = decode(args.audio)
-    line_reference = csv_rows(args.line_csv)
-    if args.first_lines:
-        line_reference = line_reference[:args.first_lines]
-        end = round((float(line_reference[-1]["end_time"]) + 0.75) * RATE)
-        samples = samples[:end]
+    annotations = csv_rows(args.line_csv)
+    begin = args.begin_line - 1
+    if not 0 <= begin < len(annotations) or (args.first_lines is not None and args.first_lines < 1):
+        cli.error("Choose a nonempty annotated line range.")
+    line_reference = annotations[begin: begin + args.first_lines] if args.first_lines is not None else annotations[begin:]
+    origin_ms = max(0, math.floor((float(line_reference[0]["start_time"]) - args.lead_seconds) * 1000)) if begin else 0
+    first = origin_ms * RATE // 1000
+    after = len(samples) if args.first_lines is None else min(
+        len(samples), round((float(line_reference[-1]["end_time"]) + 0.75) * RATE),
+    )
+    separation_seconds = None
+    if args.signal == "separated":
+        del samples
+        separation_started = perf_counter()
+        samples = separate_vocals(args.audio, first=first, after=after, progress=lambda *_: None,
+                                  cancel=lambda: False)
+        separation_seconds = round(perf_counter() - separation_started, 3)
+    else:
+        samples = samples[first:after]
     lines = parse("\n".join(row["lyrics_line"].strip() for row in line_reference))
     words = [word for line in lines for word in line["words"]]
-    word_reference = csv_rows(args.word_csv)[:len(words)]
+    earlier = parse("\n".join(row["lyrics_line"].strip() for row in annotations[:begin]))
+    word_offset = sum(len(line["words"]) for line in earlier)
+    word_reference = csv_rows(args.word_csv)[word_offset:word_offset + len(words)]
     totals = [sum(math.isfinite(float(row["line_end"])) for row in word_reference), len(line_reference)]
     if totals[0] != totals[1] or len(word_reference) != len(words):
         raise SystemExit("Annotation and tokenizer counts differ. Review the reference mapping.")
@@ -97,6 +117,8 @@ def main():
         observations, asr = transcribe(samples, args.whisper_base_en, args.device)
     candidate = Wav2Vec2Backend(args.model_dir).align(AlignmentRequest(
         samples, lines, file_sha256(args.audio), device=args.device,
+        origin_ms=origin_ms, master_duration_ms=(after * 1000 + RATE - 1) // RATE,
+        signal="separated_vocals" if args.signal == "separated" else "mix",
         anchor_words=tuple(observations) if observations else None,
     ))
     runtime = perf_counter() - started
@@ -118,6 +140,8 @@ def main():
         "word_onset": errors(word_reference, words, "start_ms", "word_start"),
         "word_end": errors(word_reference, words, "end_ms", "word_end"),
         "wall_seconds": round(runtime, 3), "real_time_factor": round(runtime / duration, 3),
+        "first_line": args.begin_line, "lines": len(lines), "origin_ms": origin_ms,
+        "separation_seconds": separation_seconds,
         "peak_rss_mib": peak_rss_mib(), "cuda": cuda, "asr": asr, "provenance": candidate.provenance,
     }, indent=2))
 

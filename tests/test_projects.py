@@ -7,6 +7,7 @@ from lyric_sync.anchors import manual_windows
 from lyric_sync.errors import Cancelled, LyricSyncError
 from lyric_sync.exporters import parse_lrc, render, save_new_file
 from lyric_sync.project import create_draft, realign_project, realign_region, replace_lyrics, validate
+from lyric_sync.selection import selected_lines
 from lyric_sync.text import parse
 
 
@@ -94,3 +95,17 @@ def test_manual_windows_distinguish_repeated_words_and_allow_unanchored_line_edg
     draft["vocal_range"]["start_ms"] = 401
     with pytest.raises(LyricSyncError, match="outside the vocal range"):
         realign_project(draft, tmp_path, audio=tmp_path / "unused.wav")
+
+
+def test_word_selection_keeps_outside_words_and_neighbor_line_limits():
+    lines = parse("before\none two three\nafter")
+    lines[0].update(start_ms=20, end_ms=150)
+    lines[2].update(start_ms=900, end_ms=980)
+    first, selected, last = lines[1]["words"]
+    scope = {"first_line_id": lines[1]["id"], "last_line_id": lines[1]["id"],
+             "first_word_id": selected["id"], "last_word_id": selected["id"]}
+    section, start, end, locks = selected_lines(lines, scope, 0, 1000)
+    assert section == [lines[1]]
+    assert (start, end) == (150, 900)
+    assert locks == [first, last]
+    assert not selected["locked"]

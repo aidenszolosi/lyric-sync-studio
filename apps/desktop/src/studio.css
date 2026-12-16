@@ -136,6 +136,15 @@ button.icon { min-width: 32px; padding: 0 8px; font-size: 20px; }
 .publish-review li { padding-block: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .publish-comparison { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .publish-comparison section { min-width: 0; }
+.timing-review { border-bottom: 1px solid var(--border); padding-block: 10px 14px; margin-bottom: 14px; }
+.pass-list { display: grid; gap: 7px; margin-block: 10px; }
+.pass-row { display: grid; min-width: 0; gap: 3px; border: 1px solid var(--border); padding: 7px; }
+.repeat-timing { margin-top: 10px; }
+.repeat-timing summary { cursor: pointer; }
+.stem-tools { border-bottom: 1px solid var(--border); padding-block: 8px 12px; margin-bottom: 12px; }
+.stem-tools summary { cursor: pointer; }
+.stem-tools p { margin-block: 5px; overflow-wrap: anywhere; }
+.stem-tools label { display: grid; gap: 4px; }
 @media (max-width: 620px) {
   .publish-comparison { grid-template-columns: minmax(0, 1fr); }
 }
