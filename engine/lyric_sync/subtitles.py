@@ -115,24 +115,28 @@ def render_ass(lines):
     events = []
     for line in lines:
         start, end, words = rounded(line)
-        clock = start
-        cursor = 0
-        segments = []
-        text = line["text"]
-        for word, first, after in words:
-            start_char, end_char = word["char_start"], word["char_end"]
-            punctuation = text[cursor:start_char]
-            if first > clock:
-                segments.append(r"{\k" + str(first - clock) + "}" + ass_text(punctuation or "\u2060"))
-            else:
-                segments.append(ass_text(punctuation))
-            segments.append(r"{\k" + str(after - first) + "}" + ass_text(text[start_char:end_char]))
-            clock, cursor = after, end_char
-        segments.append(ass_text(text[cursor:]))
         events.append(
-            f"Dialogue: 0,{timestamp(start * 10, digits=2)},{timestamp(end * 10, digits=2)},Lyrics,,0,0,0,,{''.join(segments)}"
+            f"Dialogue: 0,{timestamp(start * 10, digits=2)},{timestamp(end * 10, digits=2)},Lyrics,,0,0,0,,"
+            + karaoke_text(line["text"], start, words)
         )
     return ASS_HEADER + "\n".join(events) + "\n"
+
+
+def karaoke_text(text, start, words):
+    clock = start
+    cursor = 0
+    segments = []
+    for word, first, after in words:
+        start_char, end_char = word["char_start"], word["char_end"]
+        punctuation = text[cursor:start_char]
+        if first > clock:
+            segments.append(r"{\k" + str(first - clock) + "}" + ass_text(punctuation or "\u2060"))
+        else:
+            segments.append(ass_text(punctuation))
+        segments.append(r"{\k" + str(after - first) + "}" + ass_text(text[start_char:end_char]))
+        clock, cursor = after, end_char
+    segments.append(ass_text(text[cursor:]))
+    return "".join(segments)
 
 
 def render_ttml(lines, language):

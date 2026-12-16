@@ -5,6 +5,7 @@ mod lrclib;
 mod setup;
 mod stems;
 mod supervisor;
+mod video;
 
 use lyricsync_host::project::{self, ProjectStore};
 use serde::Serialize;
@@ -640,6 +641,7 @@ fn main() {
                 publication: Mutex::default(),
                 _workspace_lock: workspace_lock,
             });
+            app.manage(video::VideoState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -657,6 +659,8 @@ fn main() {
             recover_draft,
             get_waveform,
             export_project,
+            video::render_music_video,
+            video::cancel_music_video,
             preview_export,
             edit_lyrics,
             setup::setup_status,

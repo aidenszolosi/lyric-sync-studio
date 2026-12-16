@@ -18,6 +18,7 @@ from .models import MODEL_ID, MODEL_REV, install, model_directory
 from .project import align_project, create_draft, load_project, realign_region, replace_lyrics
 from .subtitles import FORMATS as SUBTITLE_FORMATS
 from .tags import write_mp3_copy
+from .video import PALETTES, SIZES, render_video
 
 MAX_LYRIC_BYTES = 2 * 1024 * 1024
 
@@ -79,6 +80,16 @@ def main(argv=None):
     export.add_argument("--format", choices=["json", "txt", "lrc", *SUBTITLE_FORMATS], required=True)
     export.add_argument("--out", type=Path, help="New export file. Defaults to stdout.")
     export.add_argument("--partial", action="store_true", help="Mark untimed or colliding lines in an LRC export")
+    video = commands.add_parser("render-video", help="Render a local lyric video with the project audio")
+    video.add_argument("--project", required=True, type=Path)
+    video.add_argument("--audio", type=Path, help="Alternate path to the original project audio")
+    video.add_argument("--out", required=True, type=Path, help="New MP4 file")
+    video.add_argument("--layout", choices=SIZES, default="landscape")
+    video.add_argument("--palette", choices=PALETTES, default="midnight")
+    video.add_argument("--line-only", action="store_true", help="Show each line in one color")
+    video.add_argument("--preview-at-ms", type=int, help="Render up to twelve seconds from this position")
+    video.add_argument("--allow-partial", action="store_true", help="Omit lines without usable timing")
+    video.add_argument("--progress", action="store_true", help="Stream FFmpeg progress records to stdout")
     draft = commands.add_parser("draft", help="Create an untimed local project for manual editing")
     draft.add_argument("--audio", required=True, type=Path)
     draft.add_argument("--lyrics", required=True, type=Path)
@@ -130,6 +141,12 @@ def main(argv=None):
                 save_new_file(args.out, result)
             else:
                 sys.stdout.buffer.write(result.encode("utf-8"))
+        elif args.command == "render-video":
+            project = load_project(args.project)
+            with cancellation() as cancel:
+                render_video(project, args.audio or project["audio"]["path"], args.out, layout=args.layout,
+                             palette=args.palette, karaoke=not args.line_only, preview_at=args.preview_at_ms,
+                             allow_partial=args.allow_partial, progress=args.progress, cancel=cancel)
         elif args.command == "draft":
             project, _ = create_draft(args.audio, read_lyrics(args.lyrics), args.language, allow_empty=args.allow_empty)
             sys.stdout.buffer.write(render(project, "json").encode("utf-8"))

@@ -46,5 +46,6 @@
 ## M5 — Production ecosystem (optional)
 
 - [ ] Scoped batch queue and non-destructive FLP links
-- [ ] Local karaoke preview/render and separately approved remote processing
+- [x] Local lyric video preview and full MP4 export from saved timing
+- [ ] Additional video styles and separately approved remote processing
 - [ ] Read-only workspace-scoped MCP with canonical schema

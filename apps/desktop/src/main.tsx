@@ -7,6 +7,7 @@ import { Waveform, type Transport } from "./Waveform";
 import { Lookup, type ImportedLyrics } from "./Lookup";
 import { Setup, type SetupStatus } from "./Setup";
 import { StemControls } from "./StemControls";
+import { MusicVideo } from "./MusicVideo";
 import { TimingReview, passName } from "./TimingReviewPanel";
 import { copySectionTiming, reviewItems, type Candidate, type PlaybackWindow } from "./timingReview";
 import { atOrBefore, clearVocalRange, clock, editWord, markLine, markLineAt, mergeWithNext, moveLine,
@@ -77,7 +78,7 @@ function Studio() {
   const [offset, setOffset] = useState(0);
   const [theme, setTheme] = useState(() => localStorage.getItem("lyricsync-theme") || "dark");
   const [busy, setBusy] = useState(false);
-  const [screen, setScreen] = useState<"start" | "new" | "edit" | "project">("start");
+  const [screen, setScreen] = useState<"start" | "new" | "edit" | "project" | "video">("start");
   const [lyrics, setLyrics] = useState("");
   const [lyricsImport, setLyricsImport] = useState<(ImportedLyrics & { original: string }) | null>(null);
   const [status, setStatus] = useState("");
@@ -573,11 +574,16 @@ function Studio() {
             </>}
           {snapshot && <button disabled={busy} onClick={() => setScreen("project")}>Return to project</button>}
         </div>
-      </section> : snapshot ? <>
+      </section> : snapshot && screen === "video" ?
+        <MusicVideo key={snapshot.project_id} project={snapshot} title={nameOf(snapshot)} selected={selected}
+          mediaReady={!!media} engineReady={!!(setupStatus?.runtime && setupStatus.tools)}
+          busy={busy} setBusy={setBusy} save={save} onBack={() => setScreen("project")} onSetup={() => setSetupOpen("engine")} />
+      : snapshot ? <>
         <section className="workspace">
           <div className="track">
             <div><h1>{nameOf(snapshot)}</h1><p>{snapshot.metadata.artist || "Local project"} <span aria-hidden="true">·</span> {clock(duration)}</p></div>
             <div className="button-row track-actions">
+              <button disabled={busy} onClick={() => { mediaControls.current?.pause(); setScreen("video"); }}>Music video</button>
               <button onClick={() => setLookupOpen("project")} disabled={busy}>LRCLIB lyrics</button>
               <button onClick={() => void projectAction(() => invoke("relink_audio", { id: snapshot.project_id }))} disabled={busy}>{media ? "Relink audio" : "Link audio"}</button>
               <button className="accent" onClick={() => void align()} disabled={busy || !media || !totalWords || !!aligning || setupStatus === null}>{timed.length ? "Realign" : "Align"}</button>

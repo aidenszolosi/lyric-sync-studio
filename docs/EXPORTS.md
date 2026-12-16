@@ -25,3 +25,13 @@ The tag command copies the source and verifies its fingerprint before writing ta
 - [WebVTT specification](https://www.w3.org/TR/webvtt1/)
 - [ASS guide](https://github.com/libass/libass/wiki/ASS-File-Format-Guide)
 - [TTML1 specification](https://www.w3.org/TR/ttml1/)
+
+## Lyric video
+
+Open **Music video** in a project, select landscape or portrait and a color palette, then render a preview near a timed line. The preview includes up to 12 seconds of the original audio. **Export full MP4** saves a new file with H.264 video, AAC audio, and burned-in lyrics. The render uses the saved project timing on the master recording clock. It supports timed word highlighting, uses a short display window for start-only lines, and asks before omitting untimed lines from the full export. Everything runs locally on FFmpeg with libass and libx264.
+
+```powershell
+uv run --locked lyricsync render-video --project project.json --out lyrics.mp4 --layout portrait
+```
+
+The CLI also accepts `--preview-at-ms`, `--palette`, `--line-only` and `--allow-partial`. Existing files are preserved. [FFmpeg ASS filter](https://ffmpeg.org/ffmpeg-filters.html#ass)
