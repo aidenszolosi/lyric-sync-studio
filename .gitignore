@@ -1,0 +1,13 @@
+.venv/
+.cache/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+target/
+node_modules/
+dist/
+apps/desktop/src-tauri/gen/
+build/
+.model-cache/
+demo-output/
+*.sqlite3

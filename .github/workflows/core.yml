@@ -1,0 +1,39 @@
+name: Core checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.5.2'
+      - name: Ensure FFmpeg tools
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - run: uv sync --locked --extra tags
+      - run: uv run --locked --extra tags pytest -m 'not model'
+      - run: rustup toolchain install 1.92.0 --profile minimal
+      - run: cargo +1.92.0 test --locked
+      - run: cargo +1.92.0 run --locked -p lyricsync-host --bin worker-probe -- .venv/Scripts/python.exe
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.0'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: npm test
+        working-directory: apps/desktop
+      - run: npm run build
+        working-directory: apps/desktop
+      - run: cargo +1.92.0 check --locked -p lyricsync-desktop

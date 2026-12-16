@@ -1,0 +1,570 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { Waveform, type Transport } from "./Waveform";
+import { Lookup } from "./Lookup";
+import { Setup, type SetupStatus } from "./Setup";
+import { atOrBefore, clearVocalRange, clock, editWord, markLine, markLineAt, mergeWithNext, moveLine,
+  offsetLines, releaseTiming, setVocalBoundary, splitLine, useEditor } from "./timeline";
+import type { LibraryProject, Line, Opened, Project, Word } from "./types";
+import "./studio.css";
+
+function nameOf(project: Project) {
+  return project.metadata.title || project.audio.path.split(/[\\/]/).at(-1)?.replace(/\.[^.]+$/, "") || "Untitled";
+}
+
+function Boundaries({ line, word, onSave, readPlayhead, seek, canMark }: {
+  line: Line; word?: Word; onSave: (start: number | null, end: number | null) => void;
+  readPlayhead: () => number; seek: (time: number) => void; canMark: boolean;
+}) {
+  const target = word || line;
+  const [start, setStart] = useState(target.start_ms?.toString() || "");
+  const [end, setEnd] = useState(target.end_ms?.toString() || "");
+  const locked = line.locked || !!word?.locked;
+  function markStart() {
+    const time = readPlayhead();
+    setStart(String(time));
+    if (end !== "" && Number(end) > time) onSave(time, Number(end));
+    else setEnd("");
+  }
+  return <form onSubmit={(event) => {
+    event.preventDefault();
+    onSave(start === "" ? null : Number(start), end === "" ? null : Number(end));
+  }}>
+    {word && <div className="edit-tools">
+      <button type="button" disabled={!canMark || locked} onClick={markStart}>Word start here</button>
+      <button type="button" disabled={!canMark || locked || start === ""} onClick={() => {
+        const time = readPlayhead();
+        setEnd(String(time));
+        onSave(Number(start), time);
+      }}>Word end here</button>
+    </div>}
+    {word && <p className="timing-hint">Set a word’s start and end to keep it fixed during realignment.</p>}
+    <div className="fields">
+      <label>Start (ms)<input type="number" min="0" inputMode="numeric" value={start} disabled={locked} onChange={(event) => setStart(event.target.value)} required /></label>
+      <label>End (ms)<input type="number" min="1" inputMode="numeric" value={end} disabled={locked} onChange={(event) => setEnd(event.target.value)} required={!!word} /></label>
+    </div>
+    <div className="edit-tools">
+      <button disabled={locked} type="submit">Apply timing</button>
+      <button disabled={!canMark || target.start_ms === null} type="button" onClick={() => {
+        if (target.start_ms !== null) seek(target.start_ms);
+      }}>Go to start</button>
+    </div>
+  </form>;
+}
+
+function Studio() {
+  const { snapshot, previous, next, open, apply, undo, redo } = useEditor();
+  const [library, setLibrary] = useState<LibraryProject[]>([]);
+  const [media, setMedia] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string>();
+  const [wordId, setWordId] = useState<string>();
+  const [playhead, setPlayhead] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [loop, setLoop] = useState(false);
+  const [zoom, setZoom] = useState(0);
+  const [step, setStep] = useState(50);
+  const [latency, setLatency] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [theme, setTheme] = useState(() => localStorage.getItem("lyricsync-theme") || "dark");
+  const [busy, setBusy] = useState(false);
+  const [screen, setScreen] = useState<"start" | "new" | "edit" | "project">("start");
+  const [lyrics, setLyrics] = useState("");
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [format, setFormat] = useState("lrc");
+  const [partial, setPartial] = useState(false);
+  const [aligning, setAligning] = useState<string | null>(null);
+  const [candidate, setCandidate] = useState<{ project: string; id: string } | null>(null);
+  const [stage, setStage] = useState("");
+  const [preview, setPreview] = useState<string | null>(null);
+  const [lookupOpen, setLookupOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState<"engine" | "vocals" | null>(null);
+  const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
+  const [audioSetupRevision, setAudioSetupRevision] = useState(0);
+  const previewDialog = useRef<HTMLDialogElement>(null);
+  const mediaControls = useRef<Transport | null>(null);
+  const saved = useRef<{ draft: Project; revision: number } | null>(null);
+  const saving = useRef<Promise<boolean> | null>(null);
+  const [savedDraft, setSavedDraft] = useState<Project | null>(null);
+
+  function refreshLibrary() {
+    return invoke<LibraryProject[]>("list_projects").then(setLibrary).catch((cause) => setError(String(cause)));
+  }
+
+  useEffect(() => { void refreshLibrary(); }, []);
+  useEffect(() => {
+    void invoke<SetupStatus>("setup_status").then((result) => {
+      setSetupStatus(result);
+      if (!result.runtime || !result.tools || !result.model) setSetupOpen("engine");
+    }).catch((cause) => setError(String(cause)));
+  }, []);
+  useEffect(() => {
+    const window = getCurrentWindow();
+    const listener = window.onCloseRequested(async (event) => {
+      if (useEditor.getState().snapshot === saved.current?.draft || !useEditor.getState().snapshot) return;
+      event.preventDefault();
+      if (await save()) await window.destroy();
+    });
+    void listener.catch((cause) => setError(String(cause)));
+    return () => { void listener.then((unlisten) => unlisten(), () => {}); };
+  }, []);
+  useEffect(() => {
+    const listener = listen<{ project: string; stage: string; fraction: number | null }>("align-progress", ({ payload }) => {
+      if (payload.project === useEditor.getState().snapshot?.project_id) {
+        const fraction = payload.fraction === null ? "" : ` ${Math.round(payload.fraction * 100)}%`;
+        setStage(payload.stage.replaceAll("_", " ") + fraction);
+      }
+    });
+    void listener.catch((cause) => setError(String(cause)));
+    return () => { void listener.then((unlisten) => unlisten(), () => {}); };
+  }, []);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("lyricsync-theme", theme);
+  }, [theme]);
+  useEffect(() => {
+    if (preview !== null && !previewDialog.current?.open) previewDialog.current?.showModal();
+  }, [preview]);
+
+  const selected = snapshot?.lines.find((line) => line.id === selectedId);
+  const word = selected?.words.find((item) => item.id === wordId);
+  const focusedTiming = useMemo(() => word && selected?.locked ? { ...word, locked: true } : word ?? selected,
+    [word, selected]);
+  const vocalRange = snapshot?.vocal_range;
+  const readPlayhead = () => mediaControls.current?.time() ?? playhead;
+  const seek = (time: number) => mediaControls.current?.seek(time);
+  const timed = useMemo(() => snapshot?.lines.filter((line) => line.start_ms !== null) || [], [snapshot]);
+  const active = atOrBefore(timed, playhead);
+  const activeWords = active?.words.filter((line) => line.start_ms !== null) || [];
+  const activeWord = atOrBefore(activeWords, playhead);
+  const duration = snapshot?.audio.duration_ms ?? 0;
+  const totalWords = snapshot?.lines.reduce((count, line) => count + line.words.length, 0) ?? 0;
+  const matchedWords = snapshot?.lines.reduce((count, line) => count + line.words.filter((item) => item.start_ms !== null).length, 0) ?? 0;
+  const dirty = !!snapshot && snapshot !== savedDraft;
+
+  function load(data: Opened, remember = false) {
+    const project = data.snapshot;
+    const keepSelection = remember && useEditor.getState().snapshot?.project_id === project.project_id;
+    saved.current = { draft: project, revision: project.revision };
+    setSavedDraft(project);
+    setMedia(data.media);
+    if (keepSelection) {
+      apply(project);
+      if (!project.lines.some((line) => line.id === selectedId)) {
+        setSelectedId(project.lines.find((line) => line.words.length)?.id);
+        setWordId(undefined);
+      }
+    } else {
+      setPlaying(false);
+      setPlayhead(0);
+      setLoop(false);
+      setSelectedId(project.lines.find((line) => line.words.length)?.id);
+      setWordId(undefined);
+      open(project);
+    }
+    setScreen("project");
+  }
+
+  async function save(): Promise<boolean> {
+    if (saving.current && !await saving.current) return false;
+    const draft = useEditor.getState().snapshot;
+    if (!draft || draft === saved.current?.draft) return true;
+    const previousSave = saved.current;
+    if (!previousSave || draft.project_id !== previousSave.draft.project_id) return false;
+    const revision = previousSave.revision + 1;
+    const promise = invoke("save_revision", { snapshot: { ...draft, revision }, expected: previousSave.revision })
+      .then(() => {
+        saved.current = { draft, revision };
+        setSavedDraft(draft);
+        setError("");
+        return true;
+      })
+      .catch((cause) => { setError(String(cause)); return false; })
+      .finally(() => { saving.current = null; });
+    saving.current = promise;
+    return promise;
+  }
+
+  useEffect(() => {
+    if (!dirty || busy) return;
+    const timeout = window.setTimeout(() => { void save(); }, 650);
+    return () => window.clearTimeout(timeout);
+  }, [snapshot, savedDraft, dirty, busy]);
+
+  async function projectAction(action: () => Promise<Opened | null>, remember = false) {
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      if (!await save()) return;
+      const result = await action();
+      if (result) {
+        load(result, remember);
+        await refreshLibrary();
+      }
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function act(fn: () => void) {
+    if (busy) return;
+    setError("");
+    try { fn(); } catch (cause) { setError(String(cause)); }
+  }
+
+  function choose(line: Line) {
+    setSelectedId(line.id);
+    setWordId(undefined);
+  }
+
+  function changeLine(id: string, start: number | null, end: number | null) {
+    act(() => { if (snapshot) apply(markLine(snapshot, id, start, end)); });
+  }
+
+  function markSelected(edge: "start" | "end") {
+    act(() => {
+      if (snapshot && selected?.words.length && media) apply(markLineAt(snapshot, selected, edge, readPlayhead()));
+    });
+  }
+
+  function regionEdit(id: string, start: number, end: number) {
+    act(() => {
+      if (!snapshot) return;
+      if (word?.id === id && selected) {
+        apply(editWord(snapshot, selected.id, word.id, start, end));
+        return;
+      }
+      const before = snapshot.lines.find((line) => line.id === id);
+      if (!before || before.start_ms === null) return;
+      if (before.end_ms === null || before.end_ms - before.start_ms === end - start) {
+        apply(moveLine(snapshot, id, start - before.start_ms));
+      } else {
+        apply(markLine(snapshot, id, start, end));
+      }
+    });
+  }
+
+  function tap() {
+    act(() => {
+      if (!snapshot || !selected?.words.length || !media) return;
+      const start = Math.max(0, Math.round(readPlayhead() - latency));
+      apply(markLineAt(snapshot, selected, "start", start));
+      const index = snapshot.lines.indexOf(selected);
+      const following = snapshot.lines.slice(index + 1).find((line) => line.words.length && !line.locked);
+      if (following) {
+        choose(following);
+        document.getElementById(`line-${following.id}`)?.scrollIntoView({ block: "nearest" });
+      }
+    });
+  }
+
+  useEffect(() => {
+    function keyboard(event: KeyboardEvent) {
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (target?.closest("input,textarea,select,[contenteditable],dialog")) return;
+      if (busy || screen !== "project") return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void save();
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        if (event.shiftKey) redo();
+        else undo();
+      } else if (event.code === "Space" && media && !target?.closest("button")) {
+        event.preventDefault();
+        mediaControls.current?.toggle();
+      } else if (!event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "t" && media) {
+        event.preventDefault();
+        tap();
+      } else if (!event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey && media &&
+        ["s", "e"].includes(event.key.toLowerCase())) {
+        event.preventDefault();
+        markSelected(event.key.toLowerCase() === "s" ? "start" : "end");
+      }
+    }
+    window.addEventListener("keydown", keyboard);
+    return () => window.removeEventListener("keydown", keyboard);
+  });
+
+  async function runExport(previewOnly = false) {
+    if (!snapshot) return;
+    setBusy(true);
+    setStatus("");
+    try {
+      if (!await save()) return;
+      if (previewOnly) {
+        setPreview(await invoke<string>("preview_export", { id: snapshot.project_id, format, partial }));
+      } else if (await invoke<boolean>("export_project", { id: snapshot.project_id, format, partial })) {
+        setStatus("Export saved.");
+        previewDialog.current?.close();
+        setPreview(null);
+      }
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function align(separateVocals = false, components = setupStatus) {
+    if (!snapshot || aligning || !components) return;
+    if (!components.runtime || !components.tools || !components.model || (separateVocals && !components.separator)) {
+      setSetupOpen(separateVocals ? "vocals" : "engine");
+      return;
+    }
+    if (!await save()) return;
+    const id = snapshot.project_id;
+    setAligning(id);
+    setError("");
+    setStatus("");
+    setStage("Starting worker");
+    try {
+      const candidateId = await invoke<string>("start_job", { id, separateVocals });
+      setCandidate({ project: id, id: candidateId });
+      setStatus(separateVocals ? "Alignment from separated vocals is ready to apply." : "Alignment from the full mix is ready to apply.");
+    } catch (cause) {
+      const message = String(cause);
+      if (message.includes("Missing or corrupt model files")) {
+        setSetupStatus((current) => current ? { ...current, model: false } : current);
+        setSetupOpen(separateVocals ? "vocals" : "engine");
+      } else if (message.includes("Install or repair vocal separation")) {
+        setSetupStatus((current) => current ? { ...current, separator: false } : current);
+        setSetupOpen("vocals");
+      } else {
+        setError(message);
+      }
+    } finally {
+      setAligning(null);
+      setStage("");
+    }
+  }
+
+  return <div className="studio">
+    <header className="top">
+      <div className="identity"><span className="mark" aria-hidden="true"><i/><i/><i/><i/></span><strong>LyricSync Studio</strong></div>
+      <div className="top-actions">
+        <button onClick={() => setSetupOpen("engine")} disabled={!!aligning || busy}>Setup</button>
+        <button onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "Light mode" : "Dark mode"}</button>
+        <button disabled={busy || !dirty} onClick={() => void save()}>Save</button>
+      </div>
+    </header>
+    <div className="desk">
+      <aside className="library" aria-label="Projects">
+        <div className="pane-title"><h2>Projects</h2><button disabled={busy} className="icon" title="New project" aria-label="New project" onClick={() => setScreen("new")}>+</button></div>
+        <button className="open-button" disabled={busy} onClick={() => void projectAction(() => invoke("import_project"))}>Open project JSON</button>
+        <ul className="project-list">
+          {library.map((item) => <li key={item.id}><button aria-current={snapshot?.project_id === item.id ? "page" : undefined} disabled={busy} onClick={() => void projectAction(() => invoke("open_project", { id: item.id }))}>
+            <span>{item.title}</span>{item.artist && <small>{item.artist}</small>}
+          </button></li>)}
+        </ul>
+      </aside>
+      {screen === "new" || screen === "edit" ? <section className="welcome">
+        <h1>{screen === "new" ? "New project" : "Edit lyrics"}</h1>
+        <label htmlFor="reference">Reference lyrics</label>
+        <textarea id="reference" placeholder="Paste or type the lyrics…" value={lyrics} onChange={(event) => setLyrics(event.target.value)} />
+        <div className="button-row">
+          {screen === "edit" && snapshot ?
+            <button className="accent" disabled={busy || !lyrics.trim()} onClick={() => void projectAction(() => {
+              const crlf = snapshot.raw_lyrics.includes("\r\n") && !snapshot.raw_lyrics.replaceAll("\r\n", "").includes("\n");
+              return invoke("edit_lyrics", { id: snapshot.project_id, lyrics: crlf ? lyrics.replace(/\r?\n/g, "\r\n") : lyrics });
+            }, true)}>Save lyrics</button> :
+            <button className="accent" disabled={busy || !lyrics.trim()} onClick={() => {
+              if (setupStatus && (!setupStatus.runtime || !setupStatus.tools)) setSetupOpen("engine");
+              else void projectAction(() => invoke("create_project", { lyrics }));
+            }}>Choose source audio</button>}
+          {snapshot && <button disabled={busy} onClick={() => setScreen("project")}>Return to project</button>}
+        </div>
+      </section> : snapshot ? <>
+        <section className="workspace">
+          <div className="track">
+            <div><h1>{nameOf(snapshot)}</h1><p>{snapshot.metadata.artist || "Local project"} <span aria-hidden="true">·</span> {clock(duration)}</p></div>
+            <div className="button-row track-actions">
+              <button onClick={() => setLookupOpen(true)} disabled={busy}>Track details</button>
+              <button onClick={() => void projectAction(() => invoke("relink_audio", { id: snapshot.project_id }))} disabled={busy}>{media ? "Relink audio" : "Link audio"}</button>
+              <button className="accent" onClick={() => void align()} disabled={busy || !media || !!aligning || setupStatus === null}>{timed.length ? "Realign" : "Align"}</button>
+              <button onClick={() => void align(true)} disabled={busy || !media || !!aligning || setupStatus === null}>Retry with separated vocals</button>
+            </div>
+          </div>
+          <section className="transport" aria-label="Audio transport">
+            <button className="accent" onClick={() => mediaControls.current?.toggle()} disabled={!media}>{playing ? "Pause" : "Play"}</button>
+            <output className="clock" aria-label="Playhead">{clock(playhead)}</output>
+            <input type="range" aria-label="Seek" min="0" max={duration || 1} value={Math.min(playhead, duration)} disabled={!media}
+              onChange={(event) => mediaControls.current?.seek(Number(event.target.value))}/>
+            <label className="speed"><span className="sr-only">Playback speed</span><select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
+              {[0.5, 0.75, 1, 1.25, 1.5, 2].map((value) => <option key={value} value={value}>{value}×</option>)}
+            </select></label>
+            <button disabled={!media || !focusedTiming || focusedTiming.end_ms === null} aria-pressed={loop} onClick={() => {
+              if (!loop && focusedTiming?.start_ms != null) seek(focusedTiming.start_ms);
+              setLoop(!loop);
+            }}>Loop</button>
+          </section>
+          <Waveform key={audioSetupRevision} projectId={snapshot.project_id} media={media} duration={duration} selected={focusedTiming} vocalRange={vocalRange}
+            zoom={zoom} speed={speed} loop={loop} controls={mediaControls} onTime={setPlayhead}
+            onPlayback={setPlaying} onRegion={regionEdit} />
+          <div>
+            <div className="mark-tools" role="group" aria-label="Vocal range">
+              <strong>Vocal range</strong>
+              <div className="mark-pair">
+                <button disabled={!media || busy} onClick={() => act(() => apply(setVocalBoundary(snapshot, "start_ms", readPlayhead())))}>Set vocal start</button>
+                {vocalRange?.start_ms != null && <button className="line-clock time-jump" disabled={!media}
+                  aria-label="Go to vocal start" onClick={() => seek(vocalRange.start_ms!)}>{clock(vocalRange.start_ms)}</button>}
+              </div>
+              <div className="mark-pair">
+                <button disabled={!media || busy} onClick={() => act(() => apply(setVocalBoundary(snapshot, "end_ms", readPlayhead())))}>Set vocal end</button>
+                {vocalRange?.end_ms != null && <button className="line-clock time-jump" disabled={!media}
+                  aria-label="Go to vocal end" onClick={() => seek(vocalRange.end_ms!)}>{clock(vocalRange.end_ms)}</button>}
+              </div>
+              {vocalRange && <button disabled={busy} onClick={() => act(() => apply(clearVocalRange(snapshot)))}>Clear range</button>}
+            </div>
+            <div className="mark-tools line-mark-tools" role="group" aria-label="Selected line timing">
+              <strong>Selected line</strong>
+              <button disabled={!media || !selected?.words.length || selected.locked || busy}
+                onClick={() => markSelected("start")} title="Set line start at the playhead (S)">Line start here</button>
+              <button disabled={!media || !selected?.words.length || selected.locked || selected.start_ms === null || busy}
+                onClick={() => markSelected("end")} title="Set line end at the playhead (E)">Line end here</button>
+              <button disabled={!media || !selected?.words.length || selected.locked || busy}
+                onClick={tap} title="Mark this line’s start and select the next line (T)">Tap next line</button>
+            </div>
+            <div className="timeline-tools">
+              <span>{matchedWords} / {totalWords} words timed</span>
+              <label>Zoom <input type="range" aria-label="Waveform zoom" min="0" max="240" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /></label>
+              <button disabled={busy} onClick={() => { setLyrics(snapshot.raw_lyrics); setScreen("edit"); }}>Edit lyrics</button>
+              <button disabled={!previous.length || busy} onClick={undo}>Undo</button>
+              <button disabled={!next.length || busy} onClick={redo}>Redo</button>
+            </div>
+          </div>
+          <div className="cue" aria-label="Karaoke preview">
+            {active?.words.length ? active.words.map((item) => <span key={item.id} className={item.id === activeWord?.id ? "cue-word" : ""}>{item.text} </span>)
+              : "—"}
+          </div>
+          <div className="lyric-scroll" role="region" aria-label="Lyric lines">
+            <ul className="lyric-lines">
+              {snapshot.lines.map((line) => <li key={line.id} id={`line-${line.id}`} className={line.id === selectedId ? "chosen" : ""}>
+                <button className="line-time line-clock" disabled={!media || line.start_ms === null}
+                  aria-label={`Go to start of ${line.text}`} onClick={() => { if (line.start_ms !== null) seek(line.start_ms); }}>{clock(line.start_ms)}</button>
+                <button className="select-line" aria-current={line.id === active?.id ? "true" : undefined} aria-pressed={line.id === selectedId}
+                  onClick={() => choose(line)}>
+                  <span className="line-text">{line.text || " "}</span>
+                  {line.locked ? <small>Locked</small> : line.words.length > 0 && line.state !== "aligned" ? <small>{line.state === "uncertain" ? "Review" : "Untimed"}</small> : null}
+                </button>
+              </li>)}
+            </ul>
+          </div>
+        </section>
+        <aside className="inspector" aria-label="Timing inspector">
+          {aligning === snapshot.project_id && <section className="job-status">
+            <p role="status">{stage}</p>
+            <button onClick={() => { void invoke("cancel_job", { id: snapshot.project_id }).catch((cause) => setError(String(cause))); setStage("Cancelling"); }}>Cancel alignment</button>
+          </section>}
+          {candidate?.project === snapshot.project_id && <section className="job-status">
+            <p>Manual anchors stay fixed. Apply the candidate to review the new timing.</p>
+            <button className="accent" disabled={busy || !!aligning} onClick={() => void projectAction(async () => {
+              const applied = await invoke<Opened>("apply_candidate", { id: snapshot.project_id, candidate: candidate.id });
+              setCandidate(null);
+              return applied;
+            }, true)}>Apply candidate</button>
+          </section>}
+          <h2>Timing inspector</h2>
+          {selected && <>
+            <p className="selected-copy">{selected.text || "Blank line"}</p>
+            {selected.words.length > 0 && <label className="word-select">Timing target
+              <select value={wordId || ""} onChange={(event) => setWordId(event.target.value || undefined)}>
+                <option value="">Line boundaries</option>
+                {selected.words.map((item, index) => <option key={item.id} value={item.id}>{index + 1}. {item.text}{item.source === "manual" ? " (manual anchor)" : item.start_ms === null ? " (untimed)" : ""}</option>)}
+              </select>
+            </label>}
+            <Boundaries key={[selected.id, word?.id, (word || selected).start_ms, (word || selected).end_ms].join(":")}
+              line={selected} word={word} readPlayhead={readPlayhead} seek={seek} canMark={!!media && !busy} onSave={(start, end) => {
+                if (word) act(() => {
+                  if (start === null || end === null) throw new Error("Set the word start and end.");
+                  apply(editWord(snapshot, selected.id, word.id, start, end));
+                });
+                else changeLine(selected.id, start, end);
+              }}/>
+            <div className="nudge"><button disabled={focusedTiming?.locked || focusedTiming?.start_ms == null} aria-label={word ? "Move word earlier" : "Move line earlier"} onClick={() => {
+              act(() => apply(word && word.start_ms !== null && word.end_ms !== null ?
+                editWord(snapshot, selected.id, word.id, word.start_ms - step, word.end_ms - step) : moveLine(snapshot, selected.id, -step)));
+            }}>−</button>
+              <select aria-label="Nudge amount" value={step} onChange={(event) => setStep(Number(event.target.value))}>
+                {[10, 50, 100].map((value) => <option key={value} value={value}>{value} ms</option>)}
+              </select>
+              <button disabled={focusedTiming?.locked || focusedTiming?.start_ms == null} aria-label={word ? "Move word later" : "Move line later"} onClick={() => {
+                act(() => apply(word && word.start_ms !== null && word.end_ms !== null ?
+                  editWord(snapshot, selected.id, word.id, word.start_ms + step, word.end_ms + step) : moveLine(snapshot, selected.id, step)));
+              }}>+</button></div>
+            <label className="check"><input type="checkbox" checked={selected.locked} onChange={(event) => {
+              apply({ ...snapshot, lines: snapshot.lines.map((line) => line.id === selected.id ? { ...line, locked: event.target.checked } : line) });
+            }}/> Lock line timing</label>
+            {word && <label className="check"><input type="checkbox" checked={word.locked} disabled={busy || selected.locked} onChange={(event) => {
+              apply({ ...snapshot, lines: snapshot.lines.map((line) => line.id === selected.id ? {
+                ...line, words: line.words.map((item) => item.id === word.id ? { ...item, locked: event.target.checked } : item),
+              } : line) });
+            }}/> Lock word timing</label>}
+            {word?.source === "manual" && <button disabled={busy || selected.locked || word.locked}
+              onClick={() => act(() => apply(releaseTiming(snapshot, selected.id, word.id)))}>Let alignment retime word</button>}
+            {!word && selected.source === "manual" && selected.start_ms !== null &&
+              (selected.fixed_start !== false || (selected.fixed_end !== false && selected.end_ms !== null)) &&
+              <button disabled={busy || selected.locked} onClick={() => act(() => apply(releaseTiming(snapshot, selected.id)))}>Release line anchors</button>}
+            <div className="edit-tools">
+              <button disabled={!word || busy || selected.locked || selected.words[0]?.id === word.id}
+                onClick={() => act(() => { if (word) apply(splitLine(snapshot, selected.id, word.id)); })}>Split before word</button>
+              <button disabled={busy || selected.locked || selected === snapshot.lines.at(-1)}
+                onClick={() => act(() => apply(mergeWithNext(snapshot, selected.id)))}>Merge with next</button>
+            </div>
+          </>}
+          <label className="latency">Tap offset (ms)<input type="number" value={latency} onChange={(event) => setLatency(Number(event.target.value) || 0)} /></label>
+          <label className="latency">Timing offset (ms)<input type="number" value={offset} onChange={(event) => setOffset(Number(event.target.value) || 0)} /></label>
+          <div className="edit-tools">
+            <button disabled={busy || !offset || !selected || selected.start_ms === null} onClick={() => act(() => { if (selected) apply(moveLine(snapshot, selected.id, offset)); })}>Offset line</button>
+            <button disabled={busy || !offset} onClick={() => act(() => apply(offsetLines(snapshot, offset)))}>Offset unlocked</button>
+          </div>
+          <section className="export">
+            <h2>Export</h2>
+            <label>Format <select value={format} onChange={(event) => setFormat(event.target.value)}>
+              <option value="lrc">Standard LRC</option><option value="json">Project JSON</option><option value="txt">Lyrics TXT</option>
+              <option value="srt">SubRip</option><option value="vtt">WebVTT</option><option value="ass">ASS Karaoke</option>
+              <option value="enhanced-lrc">Enhanced LRC</option><option value="ttml">TTML</option>
+            </select></label>
+            {format === "lrc" && <label className="check"><input type="checkbox" checked={partial} onChange={(event) => setPartial(event.target.checked)}/> Mark untimed lines</label>}
+            <button disabled={busy} onClick={() => void runExport(true)}>Preview export</button>
+          </section>
+        </aside>
+      </> : <section className="welcome"><h1>Start a project</h1><p>Open an existing alignment or add reference lyrics and a recording.</p><button className="accent" onClick={() => setScreen("new")}>New project</button></section>}
+    </div>
+    <footer className="footer">
+      {error ? <span role="alert" className="problem">{error}</span> : <span role="status">{busy ? "Working…" : status || (dirty ? "Saving edits…" : snapshot ? `Saved · revision ${saved.current?.revision ?? snapshot.revision}` : "Ready")}</span>}
+      <span className="shortcuts">Space play · S line start · E line end · T start and advance</span>
+    </footer>
+    <dialog className="export-preview" ref={previewDialog} onClose={() => setPreview(null)}>
+      <h2>{format.toUpperCase()} export preview</h2>
+      <pre>{preview === null ? "" : preview.slice(0, 262144)}</pre>
+      {preview && preview.length > 262144 && <p>Preview limited to the first 256 KiB of text.</p>}
+      {error && <p role="alert" className="problem">{error}</p>}
+      <div className="button-row">
+        <button onClick={() => previewDialog.current?.close()}>Close preview</button>
+        <button className="accent" disabled={busy} onClick={() => void runExport()}>Save export</button>
+      </div>
+    </dialog>
+    {lookupOpen && snapshot && <Lookup project={snapshot} update={(metadata) => apply({ ...snapshot, metadata })}
+      save={save} close={() => setLookupOpen(false)} />}
+    {setupOpen && <Setup current={setupStatus} forVocalRetry={setupOpen === "vocals"} close={() => setSetupOpen(null)}
+      complete={(result, installedVocals) => {
+      if (!setupStatus?.runtime || !setupStatus.tools) setAudioSetupRevision((revision) => revision + 1);
+      setSetupStatus(result);
+      setError("");
+      if (setupOpen === "vocals" && installedVocals) {
+        setSetupOpen(null);
+        void align(true, result);
+      }
+    }} />}
+  </div>;
+}
+
+createRoot(document.getElementById("root")!).render(<Studio />);

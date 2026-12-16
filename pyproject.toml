@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lyricsync-studio"
+version = "0.1.3"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "jsonschema==4.23.0",
+    "numpy==2.0.2",
+    "regex==2026.12.10",
+    "torch==2.7.0",
+    "transformers==4.52.3",
+]
+
+[project.scripts]
+lyricsync = "lyric_sync.cli:main"
+lyricsync-worker = "lyric_sync.worker:main"
+
+[project.optional-dependencies]
+tags = ["mutagen==1.48.1"]
+vocals = ["demucs==4.0.1", "torchaudio==2.7.0"]
+
+[dependency-groups]
+dev = ["pytest==8.3.5"]
+
+[tool.setuptools]
+packages = ["lyric_sync", "lyricsync_schema", "lyricsync_lrclib"]
+package-dir = {lyric_sync = "engine/lyric_sync", lyricsync_schema = "packages/schema", lyricsync_lrclib = "integrations/lrclib"}
+
+[tool.setuptools.package-data]
+lyricsync_schema = ["*.json"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["model: requires locally installed model weights"]
