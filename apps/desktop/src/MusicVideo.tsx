@@ -34,6 +34,10 @@ export function MusicVideo({ project, title, selected, mediaReady, engineReady, 
   const [layout, setLayout] = useState<"landscape" | "portrait">("landscape");
   const [palette, setPalette] = useState<(typeof palettes)[number]["id"]>("midnight");
   const [karaoke, setKaraoke] = useState(true);
+  const [showVisualizer, setShowVisualizer] = useState(true);
+  const [useArtwork, setUseArtwork] = useState(true);
+  const [showTrackDetails, setShowTrackDetails] = useState(true);
+  const [longPauseMs, setLongPauseMs] = useState(6000);
   const [allowPartial, setAllowPartial] = useState(false);
   const [preview, setPreview] = useState<{ path: string; key: string }>();
   const [action, setAction] = useState<"preview" | "export">();
@@ -42,8 +46,11 @@ export function MusicVideo({ project, title, selected, mediaReady, engineReady, 
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const line = timed.find((item) => item.id === lineId) ?? timed[0];
+  const lineIndex = line ? timed.indexOf(line) : -1;
+  const previous = lineIndex > 0 ? timed[lineIndex - 1] : undefined;
+  const next = lineIndex >= 0 ? timed[lineIndex + 1] : undefined;
   const start = Math.max(0, (line?.start_ms ?? 0) - 750);
-  const key = JSON.stringify([start, layout, palette, karaoke]);
+  const key = JSON.stringify([start, layout, palette, karaoke, showVisualizer, useArtwork, showTrackDetails, longPauseMs]);
   const currentPreview = preview?.key === key ? preview.path : undefined;
   const swatch = palettes.find((item) => item.id === palette)!;
   const canRender = !!line && mediaReady && engineReady && !busy;
@@ -62,7 +69,11 @@ export function MusicVideo({ project, title, selected, mediaReady, engineReady, 
       const progress = new Channel<number>();
       progress.onmessage = setFraction;
       const path = await invoke<string | null>("render_music_video", {
-        id: project.project_id, options: { layout, palette, karaoke, allowPartial, previewAtMs: previewOnly ? start : null },
+        id: project.project_id,
+        options: {
+          layout, palette, karaoke, allowPartial, previewAtMs: previewOnly ? start : null,
+          showVisualizer, useArtwork, showTrackDetails, longPauseMs,
+        },
         progress,
       });
       if (path && previewOnly) setPreview({ path: convertFileSrc(path), key });
@@ -88,7 +99,11 @@ export function MusicVideo({ project, title, selected, mediaReady, engineReady, 
         <div className={"video-frame " + layout} style={{ backgroundColor: swatch.background, color: swatch.highlight }}>
           {currentPreview ? <video key={currentPreview} src={currentPreview} controls preload="metadata"
             aria-label="Rendered lyric video preview" onError={() => setError("Could not play the rendered MP4 in this WebView.")} />
-            : <span>{line?.text || "Time a lyric line to preview it here."}</span>}
+            : <div className="video-lyric-stack">
+              {previous && <p>{previous.text}</p>}
+              <strong>{line?.text || "Time a lyric line to preview it here."}</strong>
+              {next && <p>{next.text}</p>}
+            </div>}
         </div>
       </div>
       <div className="video-settings">
@@ -103,6 +118,19 @@ export function MusicVideo({ project, title, selected, mediaReady, engineReady, 
             </button>)}
           </div>
           <label className="video-check"><input type="checkbox" checked={karaoke} onChange={(event) => setKaraoke(event.target.checked)} /> Highlight timed words</label>
+          <label className="video-check"><input type="checkbox" checked={showVisualizer}
+            onChange={(event) => setShowVisualizer(event.target.checked)} /> Show audio spectrum</label>
+          <label className="video-check"><input type="checkbox" checked={useArtwork}
+            onChange={(event) => setUseArtwork(event.target.checked)} /> Use embedded cover art</label>
+          <label className="video-check"><input type="checkbox" checked={showTrackDetails}
+            onChange={(event) => setShowTrackDetails(event.target.checked)} /> Show title, artist and album</label>
+          <label>Hide lyrics during pauses longer than
+            <select value={longPauseMs} onChange={(event) => setLongPauseMs(Number(event.target.value))}>
+              <option value={4000}>4 seconds</option>
+              <option value={6000}>6 seconds</option>
+              <option value={10000}>10 seconds</option>
+            </select>
+          </label>
           <label>Preview near<select value={line?.id ?? ""} disabled={!line} onChange={(event) => setLineId(event.target.value)}>
             {!line && <option value="">No timed lines</option>}
             {timed.map((item) => <option key={item.id} value={item.id}>{clock(item.start_ms)} · {item.text}</option>)}

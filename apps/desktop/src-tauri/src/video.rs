@@ -22,6 +22,10 @@ pub struct VideoOptions {
     layout: String,
     palette: String,
     karaoke: bool,
+    show_visualizer: Option<bool>,
+    use_artwork: Option<bool>,
+    show_track_details: Option<bool>,
+    long_pause_ms: Option<u32>,
     allow_partial: bool,
     preview_at_ms: Option<u64>,
 }
@@ -141,6 +145,18 @@ fn render(
     };
     if !options.karaoke {
         command.arg("--line-only");
+    }
+    if options.show_visualizer == Some(false) {
+        command.arg("--no-visualizer");
+    }
+    if options.use_artwork == Some(false) {
+        command.arg("--no-artwork");
+    }
+    if options.show_track_details == Some(false) {
+        command.arg("--no-track-details");
+    }
+    if let Some(pause) = options.long_pause_ms {
+        command.arg("--long-pause-ms").arg(pause.to_string());
     }
     if options.allow_partial {
         command.arg("--allow-partial");
