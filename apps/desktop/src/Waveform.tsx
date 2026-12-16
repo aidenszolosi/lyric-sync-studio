@@ -3,7 +3,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import WaveSurfer from "wavesurfer.js";
 import Regions from "wavesurfer.js/dist/plugins/regions.esm.js";
 import type { Timing, VocalRange } from "./types";
-import type { PlaybackWindow } from "./timingReview";
+import { playbackAtBoundary, type PlaybackLimit, type PlaybackWindow } from "./timingReview";
 
 export type Transport = {
   toggle: () => void;
@@ -21,14 +21,14 @@ type Props = {
   selected: Timing | undefined;
   vocalRange: VocalRange | undefined;
   speed: number;
-  loop: boolean;
-  reviewLoop?: PlaybackWindow;
+  playbackLimit?: PlaybackLimit;
   focusWindow?: PlaybackWindow;
   comparison?: { label: string; line: Timing; color: string }[];
   zoom: number;
   controls: RefObject<Transport | null>;
   onTime: (ms: number) => void;
   onPlayback: (playing: boolean) => void;
+  onSampleEnd: () => void;
   onRegion: (id: string, start: number, end: number) => void;
 };
 
@@ -64,20 +64,31 @@ export function Waveform(props: Props) {
       rate: (value) => wave.setPlaybackRate(value),
     };
     function tick(seconds: number) {
-      const line = current.current.selected;
-      const review = current.current.reviewLoop;
-      const window = review ?? (current.current.loop && line?.start_ms != null && line.end_ms !== null
-        ? { start: line.start_ms, end: line.end_ms } : undefined);
-      if (wave.isPlaying() && window && seconds * 1000 >= window.end) {
-        wave.setTime(window.start / 1000);
+      const position = seconds * 1000;
+      const limit = current.current.playbackLimit;
+      const action = playbackAtBoundary(limit, wave.isPlaying(), position);
+      if (action === "repeat" && limit) {
+        wave.setTime(limit.start / 1000);
         return;
       }
-      current.current.onTime(Math.round(seconds * 1000));
+      if (action === "pause") {
+        wave.pause();
+        current.current.onSampleEnd();
+      }
+      current.current.onTime(Math.round(position));
     }
     wave.on("timeupdate", tick);
     wave.on("play", () => current.current.onPlayback(true));
     wave.on("pause", () => current.current.onPlayback(false));
-    wave.on("finish", () => current.current.onPlayback(false));
+    wave.on("finish", () => {
+      const limit = current.current.playbackLimit;
+      if (limit?.mode === "repeat") {
+        void wave.play(limit.start / 1000).catch((error) => setProblem(String(error)));
+        return;
+      }
+      current.current.onPlayback(false);
+      if (limit?.mode === "sample") current.current.onSampleEnd();
+    });
     wave.on("error", (error) => { if (!cancelled) setProblem(error.message); });
     plugin.on("region-updated", (region) => current.current.onRegion(region.id, Math.round(region.start * 1000), Math.round(region.end * 1000)));
     void invoke<number[]>("get_waveform", { id: projectId }).then((peaks) => {
@@ -115,8 +126,8 @@ export function Waveform(props: Props) {
     if (!plugin || !ready) return;
     plugin.clearRegions();
     for (const [id, at, label] of [
-      ["vocal-start", vocalRange?.start_ms, "Vocals start"],
-      ["vocal-end", vocalRange?.end_ms, "Vocals end"],
+      ["vocal-start", vocalRange?.start_ms, "Search starts"],
+      ["vocal-end", vocalRange?.end_ms, "Search ends"],
     ] as const) {
       if (at !== null && at !== undefined) {
         plugin.addRegion({ id, start: at / 1000, content: label, color: "#d9ed87", drag: false, resize: false });

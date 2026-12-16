@@ -8,8 +8,8 @@ import { Lookup, type ImportedLyrics } from "./Lookup";
 import { Setup, type SetupStatus } from "./Setup";
 import { StemControls } from "./StemControls";
 import { MusicVideo } from "./MusicVideo";
-import { TimingReview, passName } from "./TimingReviewPanel";
-import { copySectionTiming, reviewItems, type Candidate, type PlaybackWindow } from "./timingReview";
+import { TimingReview, audioName } from "./TimingReviewPanel";
+import { copySectionTiming, outstandingWords, reviewItems, timingInputKey, type Candidate, type PlaybackLimit } from "./timingReview";
 import { atOrBefore, clearVocalRange, clock, editWord, markLine, markLineAt, mergeWithNext, moveLine,
   offsetLines, releaseTiming, setVocalBoundary, splitLine, useEditor } from "./timeline";
 import type { LibraryProject, Line, Opened, Project, Word } from "./types";
@@ -18,9 +18,30 @@ import "./studio.css";
 type AlignmentSelection = {
   first_line_id: string; last_line_id: string; first_word_id?: string; last_word_id?: string;
 };
+type TimingSource = Candidate["signal"];
+const NO_SUGGESTIONS: Candidate[] = [];
+const searchStages: Record<string, string> = {
+  decoding_master: "Reading the original song",
+  preparing_vocal_separator: "Preparing vocal isolation",
+  decoding_for_vocal_separation: "Reading audio for vocal isolation",
+  separating_vocals: "Isolating vocals",
+  decoding_vocal_stem: "Reading the linked vocal file",
+  inference: "Listening for words",
+  alignment: "Matching words to the audio",
+};
 
 function nameOf(project: Project) {
   return project.metadata.title || project.audio.path.split(/[\\/]/).at(-1)?.replace(/\.[^.]+$/, "") || "Untitled";
+}
+
+function timingScope(project: Project, selection: AlignmentSelection) {
+  const first = project.lines.findIndex((line) => line.id === selection.first_line_id) + 1;
+  const last = project.lines.findIndex((line) => line.id === selection.last_line_id) + 1;
+  if (selection.first_word_id) {
+    return (selection.first_word_id === selection.last_word_id ? "the selected word" : "the selected words")
+      + " on line " + first;
+  }
+  return first === last ? "line " + first : "lines " + first + "–" + last;
 }
 
 function Boundaries({ line, word, onSave, readPlayhead, seek, canMark }: {
@@ -48,13 +69,13 @@ function Boundaries({ line, word, onSave, readPlayhead, seek, canMark }: {
         onSave(Number(start), time);
       }}>Word end here</button>
     </div>}
-    {word && <p className="timing-hint">Set a word’s start and end to keep it fixed during realignment.</p>}
+    {word && <p className="timing-hint">Set both times to keep this word fixed when finding new timings.</p>}
     <div className="fields">
       <label>Start (ms)<input type="number" min="0" inputMode="numeric" value={start} disabled={locked} onChange={(event) => setStart(event.target.value)} required /></label>
       <label>End (ms)<input type="number" min="1" inputMode="numeric" value={end} disabled={locked} onChange={(event) => setEnd(event.target.value)} required={!!word} /></label>
     </div>
     <div className="edit-tools">
-      <button disabled={locked} type="submit">Apply timing</button>
+      <button disabled={locked} type="submit">Save timing</button>
       <button disabled={!canMark || target.start_ms === null} type="button" onClick={() => {
         if (target.start_ms !== null) seek(target.start_ms);
       }}>Go to start</button>
@@ -71,7 +92,7 @@ function Studio() {
   const [playhead, setPlayhead] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
-  const [loop, setLoop] = useState(false);
+  const [playbackLimit, setPlaybackLimit] = useState<PlaybackLimit>();
   const [zoom, setZoom] = useState(0);
   const [step, setStep] = useState(50);
   const [latency, setLatency] = useState(0);
@@ -86,11 +107,11 @@ function Studio() {
   const [format, setFormat] = useState("lrc");
   const [partial, setPartial] = useState(false);
   const [aligning, setAligning] = useState<string | null>(null);
-  const [candidate, setCandidate] = useState<{ project: string; id: string } | null>(null);
-  const [passes, setPasses] = useState<Candidate[]>([]);
+  const [candidate, setCandidate] = useState<{ base: Project; id: string; scope: string } | null>(null);
+  const [timingSource, setTimingSource] = useState<TimingSource>("mix");
+  const [results, setResults] = useState<{ key: string; suggestions: Candidate[] }>();
   const [rangeStart, setRangeStart] = useState<string>();
   const [wordRangeStart, setWordRangeStart] = useState<string>();
-  const [reviewLoop, setReviewLoop] = useState<PlaybackWindow>();
   const [reviewTarget, setReviewTarget] = useState<string>();
   const [focused, setFocused] = useState(false);
   const [sourceSection, setSourceSection] = useState<{ first: string; last: string }>();
@@ -107,11 +128,8 @@ function Studio() {
   const saved = useRef<{ draft: Project; revision: number } | null>(null);
   const saving = useRef<Promise<boolean> | null>(null);
   const journalSequence = useRef(0);
-  const pendingSelection = useRef<AlignmentSelection | undefined>(undefined);
-  const mix = passes.find((pass) => pass.signal === "mix");
-  const hasSeparated = passes.some((pass) => pass.signal === "separated_vocals");
-  const missed = (mix?.reference_words ?? 0) - (mix?.matched_words ?? 0) - (mix?.preserved_words ?? 0);
-  const suggestVocals = !!mix && !hasSeparated && missed >= 3 && missed >= (mix.reference_words ?? 0) / 4;
+  const pendingVocals = useRef<{ project: string; selection?: AlignmentSelection } | undefined>(undefined);
+  const suggestionRequest = useRef(0);
   const [savedDraft, setSavedDraft] = useState<Project | null>(null);
 
   function refreshLibrary() {
@@ -139,7 +157,7 @@ function Studio() {
     const listener = listen<{ project: string; stage: string; fraction: number | null }>("align-progress", ({ payload }) => {
       if (payload.project === useEditor.getState().snapshot?.project_id) {
         const fraction = payload.fraction === null ? "" : ` ${Math.round(payload.fraction * 100)}%`;
-        setStage(payload.stage.replaceAll("_", " ") + fraction);
+        setStage((searchStages[payload.stage] ?? payload.stage.replaceAll("_", " ")) + fraction);
       }
     });
     void listener.catch((cause) => setError(String(cause)));
@@ -158,8 +176,21 @@ function Studio() {
   const focusedTiming = useMemo(() => word && selected?.locked ? { ...word, locked: true } : word ?? selected,
     [word, selected]);
   const vocalRange = snapshot?.vocal_range;
+  const inputKey = useMemo(() => snapshot ? timingInputKey(snapshot) : undefined, [snapshot]);
+  const savedInputKey = useMemo(() => savedDraft ? timingInputKey(savedDraft) : undefined, [savedDraft]);
+  const suggestions = results?.key === inputKey ? results?.suggestions ?? NO_SUGGESTIONS : NO_SUGGESTIONS;
+  const source = timingSource === "vocal_stem" && !snapshot?.stem ? "mix" : timingSource;
+  const selectedSuggestion = candidate?.base === snapshot ? candidate : null;
+  const mostRelevant = suggestions.find((suggestion) => suggestion.signal === source) ?? suggestions[0];
+  const missing = useMemo(() => snapshot && mostRelevant ? outstandingWords(snapshot, mostRelevant).untimed : 0,
+    [snapshot, mostRelevant]);
+  const canSuggestIsolation = missing >= 3 && mostRelevant?.signal === "mix" &&
+    !suggestions.some((suggestion) => suggestion.signal === "separated_vocals");
   const readPlayhead = () => mediaControls.current?.time() ?? playhead;
-  const seek = (time: number) => mediaControls.current?.seek(time);
+  const seek = (time: number) => {
+    if (playbackLimit && (time < playbackLimit.start || time >= playbackLimit.end)) setPlaybackLimit(undefined);
+    mediaControls.current?.seek(time);
+  };
   const timed = useMemo(() => snapshot?.lines.filter((line) => line.start_ms !== null) || [], [snapshot]);
   const active = atOrBefore(timed, playhead);
   const activeWords = active?.words.filter((line) => line.start_ms !== null) || [];
@@ -168,7 +199,7 @@ function Studio() {
   const totalWords = snapshot?.lines.reduce((count, line) => count + line.words.length, 0) ?? 0;
   const matchedWords = snapshot?.lines.reduce((count, line) => count + line.words.filter((item) => item.start_ms !== null).length, 0) ?? 0;
   const dirty = !!snapshot && snapshot !== savedDraft;
-  const review = useMemo(() => snapshot ? reviewItems(snapshot, passes) : [], [snapshot, passes]);
+  const review = useMemo(() => snapshot ? reviewItems(snapshot, suggestions) : [], [snapshot, suggestions]);
   const reviewIndex = review.findIndex((item) => item.lineId === selectedId);
   const canAcceptReview = !!selected && selected.start_ms !== null && !selected.locked &&
     (reviewIndex >= 0 || reviewTarget === selected.id);
@@ -178,6 +209,9 @@ function Studio() {
     const anchor = rangeStart ? snapshot.lines.findIndex((line) => line.id === rangeStart) : at;
     return snapshot.lines.slice(Math.min(at, anchor < 0 ? at : anchor), Math.max(at, anchor) + 1);
   }, [snapshot, selected, rangeStart]);
+  const selectedScope = selectionLines.length > 1 ? "these lines" : word ?
+    (wordRangeStart && wordRangeStart !== word.id ? "these words" : "this word") : "this line";
+  const canFindTimings = !busy && !!media && !!totalWords && !aligning && setupStatus !== null;
   const focusWindow = useMemo(() => {
     if (!focused || !selected) return;
     const item = review.find((entry) => entry.lineId === selected.id);
@@ -185,21 +219,27 @@ function Studio() {
     const start = selected.start_ms ?? 0;
     return { start: Math.max(0, start - 650), end: Math.min(duration, (selected.end_ms ?? start + 3_000) + 650) };
   }, [focused, selected, review, duration]);
-  const comparison = useMemo(() => selected && reviewOpen ? passes.flatMap((pass) => {
+  const comparison = useMemo(() => selected && reviewOpen ? suggestions.flatMap((pass) => {
     const line = pass.lines.find((row) => row.id === selected.id);
-    return line ? [{ label: passName(pass.signal), line, color: pass.signal === "mix" ? "#a8ceff" : "#ebad88" }] : [];
-  }) : undefined, [passes, reviewOpen, selected]);
+    return line ? [{ label: audioName(pass.signal), line, color: pass.signal === "mix" ? "#a8ceff" : "#ebad88" }] : [];
+  }) : undefined, [suggestions, reviewOpen, selected]);
 
-  function refreshPasses(projectId: string) {
-    return invoke<Candidate[]>("list_alignment_passes", { id: projectId }).then((result) => {
-      if (useEditor.getState().snapshot?.project_id === projectId) setPasses(result);
-    }).catch((cause) => setError(String(cause)));
+  function refreshSuggestions(project: Project) {
+    const key = timingInputKey(project);
+    const request = ++suggestionRequest.current;
+    const stillCurrent = () => {
+      const draft = useEditor.getState().snapshot;
+      return suggestionRequest.current === request && draft && saved.current &&
+        timingInputKey(draft) === key && timingInputKey(saved.current.draft) === key;
+    };
+    return invoke<Candidate[]>("list_alignment_passes", { id: project.project_id }).then((next) => {
+      if (stillCurrent()) setResults({ key, suggestions: next });
+    }).catch((cause) => { if (stillCurrent()) setError(String(cause)); });
   }
 
   useEffect(() => {
-    setPasses([]);
-    if (snapshot) void refreshPasses(snapshot.project_id);
-  }, [snapshot?.project_id, snapshot?.raw_lyrics, vocalRange, snapshot?.stem]);
+    if (snapshot && inputKey === savedInputKey) void refreshSuggestions(snapshot);
+  }, [inputKey, savedInputKey]);
 
   function load(data: Opened, remember = false) {
     const project = data.snapshot;
@@ -216,8 +256,9 @@ function Studio() {
     } else {
       setPlaying(false);
       setPlayhead(0);
-      setLoop(false);
-      setReviewLoop(undefined);
+      setPlaybackLimit(undefined);
+      setTimingSource("mix");
+      setCandidate(null);
       setReviewTarget(undefined);
       setRangeStart(undefined);
       setWordRangeStart(undefined);
@@ -317,12 +358,17 @@ function Studio() {
     try { fn(); } catch (cause) { setError(String(cause)); }
   }
 
+  function stopLimitedPlayback() {
+    if (playbackLimit) mediaControls.current?.pause();
+    setPlaybackLimit(undefined);
+  }
+
   function choose(line: Line, extend = false) {
+    stopLimitedPlayback();
     setRangeStart(extend ? rangeStart ?? selectedId ?? line.id : undefined);
     setSelectedId(line.id);
     setWordId(undefined);
     setWordRangeStart(undefined);
-    setReviewLoop(undefined);
     setReviewTarget(undefined);
   }
 
@@ -332,10 +378,9 @@ function Studio() {
     const line = snapshot.lines.find((row) => row.id === item.lineId);
     if (!line) return;
     choose(line);
-    setReviewLoop(item.playback);
     setReviewTarget(item.lineId);
     setFocused(true);
-    mediaControls.current?.play(item.playback.start);
+    seek(line.start_ms ?? item.playback.start);
     document.getElementById(`line-${line.id}`)?.scrollIntoView({ block: "nearest" });
   }
 
@@ -345,24 +390,34 @@ function Studio() {
       apply({ ...snapshot, lines: snapshot.lines.map((line) => line.id === selected.id ? { ...line, locked: true } : line) });
       if (review.length > (reviewIndex >= 0 ? 1 : 0)) reviewLine(reviewIndex + 1);
       else {
-        setReviewLoop(undefined);
+        stopLimitedPlayback();
         setReviewTarget(undefined);
       }
     });
   }
 
-  function playPass(pass: Candidate) {
-    const line = pass.lines.find((row) => row.id === selectedId);
-    if (line?.start_ms == null) return;
+  function playReviewSample() {
+    const item = review.find((row) => row.lineId === selectedId);
     const starts = comparison?.flatMap(({ line }) => line.start_ms !== null ? [line.start_ms] : []) ?? [];
     const ends = comparison?.flatMap(({ line }) => line.end_ms !== null ? [line.end_ms] : []) ?? [];
-    const window = {
-      start: Math.max(0, Math.min(line.start_ms, ...starts) - 500),
-      end: Math.min(duration, Math.max(line.end_ms ?? line.start_ms + 2_000, ...ends) + 500),
-    };
-    setReviewLoop(window);
-    setFocused(true);
-    mediaControls.current?.play(window.start);
+    const at = selected?.start_ms ?? item?.playback.start;
+    if (at === undefined) return;
+    const start = Math.max(0, Math.min(at, ...starts) - 500);
+    const end = Math.min(duration, start + 12_000,
+      Math.max(selected?.end_ms ?? item?.playback.end ?? at + 2_000, ...ends) + 500);
+    setPlaybackLimit({ start, end, mode: "sample" });
+    mediaControls.current?.play(start);
+  }
+
+  function useSuggestedTimings(id: string, lines?: string[]) {
+    if (!snapshot) return;
+    stopLimitedPlayback();
+    void projectAction(async () => {
+      const updated = await invoke<Opened>("apply_candidate", { id: snapshot.project_id, candidate: id, selected: lines });
+      setCandidate(null);
+      setStatus("Suggested timings saved.");
+      return updated;
+    }, true);
   }
 
   function nudgeEdge(edge: "start" | "end", amount: number) {
@@ -490,28 +545,41 @@ function Studio() {
     }
   }
 
-  async function align(separateVocals = false, components = setupStatus, selection?: AlignmentSelection, useStem = false) {
+  async function align(signal: TimingSource, components = setupStatus, selection?: AlignmentSelection) {
     if (!snapshot || aligning || !components) return;
+    stopLimitedPlayback();
+    const separateVocals = signal === "separated_vocals";
+    const useStem = signal === "vocal_stem";
     if (!components.runtime || !components.tools || !components.model || (separateVocals && !components.separator)) {
-      pendingSelection.current = selection;
+      if (separateVocals) pendingVocals.current = { project: snapshot.project_id, selection };
       setSetupOpen(separateVocals ? "vocals" : "engine");
       return;
     }
     if (!await save()) return;
-    const id = snapshot.project_id;
+    const base = saved.current?.draft;
+    if (!base || base.project_id !== snapshot.project_id) return;
+    const id = base.project_id;
     setAligning(id);
+    setCandidate(null);
     setError("");
     setStatus("");
-    setStage("Starting worker");
+    setStage("Starting timing search");
     try {
       const candidateId = await invoke<string>("start_job", { id, separateVocals, selection, useStem });
-      if (selection) setCandidate({ project: id, id: candidateId });
-      else {
-        await refreshPasses(id);
-        setReviewOpen(true);
+      const draft = useEditor.getState().snapshot;
+      if (!draft || draft.project_id !== id) return;
+      if (selection) {
+        if (draft !== base) {
+          setStatus("The timings changed during the search. Find new suggestions for the current selection.");
+          return;
+        }
+        setCandidate({ base, id: candidateId, scope: timingScope(base, selection) });
+      } else {
+        await refreshSuggestions(base);
+        if (timingInputKey(draft) !== timingInputKey(base)) return;
       }
-      setStatus(useStem ? "Alignment from the linked vocal stem is ready to apply."
-        : separateVocals ? "Alignment from separated vocals is ready to apply." : "Alignment from the full mix is ready to apply.");
+      setReviewOpen(true);
+      setStatus(audioName(signal) + " timing suggestions are ready to review.");
     } catch (cause) {
       const message = String(cause);
       if (message.includes("Open Setup and choose Update local engine")) {
@@ -519,11 +587,11 @@ function Studio() {
         setSetupOpen("engine");
         setError(message);
       } else if (message.includes("Missing or corrupt model files")) {
-        pendingSelection.current = selection;
+        if (separateVocals) pendingVocals.current = { project: id, selection };
         setSetupStatus((current) => current ? { ...current, model: false } : current);
         setSetupOpen(separateVocals ? "vocals" : "engine");
       } else if (message.includes("Install or repair vocal separation")) {
-        pendingSelection.current = selection;
+        pendingVocals.current = { project: id, selection };
         setSetupStatus((current) => current ? { ...current, separator: false } : current);
         setSetupOpen("vocals");
       } else {
@@ -590,47 +658,49 @@ function Studio() {
               <button disabled={busy} onClick={() => { mediaControls.current?.pause(); setScreen("video"); }}>Music video</button>
               <button onClick={() => setLookupOpen("project")} disabled={busy}>LRCLIB lyrics</button>
               <button onClick={() => void projectAction(() => invoke("relink_audio", { id: snapshot.project_id }))} disabled={busy}>{media ? "Relink audio" : "Link audio"}</button>
-              <button className="accent" onClick={() => void align()} disabled={busy || !media || !totalWords || !!aligning || setupStatus === null}>{timed.length ? "Realign" : "Align"}</button>
-              <button onClick={() => void align(true)} disabled={busy || !media || !totalWords || !!aligning || setupStatus === null}>Retry with separated vocals</button>
             </div>
           </div>
           <section className="transport" aria-label="Audio transport">
-            <button className="accent" onClick={() => mediaControls.current?.toggle()} disabled={!media}>{playing ? "Pause" : "Play"}</button>
+            <button className="accent" onClick={() => {
+              if (playbackLimit?.mode === "sample") setPlaybackLimit(undefined);
+              mediaControls.current?.toggle();
+            }} disabled={!media}>{playing ? "Pause" : "Play"}</button>
             <output className="clock" aria-label="Playhead">{clock(playhead)}</output>
             <input type="range" aria-label="Seek" min="0" max={duration || 1} value={Math.min(playhead, duration)} disabled={!media}
-              onChange={(event) => mediaControls.current?.seek(Number(event.target.value))}/>
+              onChange={(event) => seek(Number(event.target.value))}/>
             <label className="speed"><span className="sr-only">Playback speed</span><select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
               {[0.5, 0.75, 1, 1.25, 1.5, 2].map((value) => <option key={value} value={value}>{value}×</option>)}
             </select></label>
-            <button disabled={!media || (!reviewLoop && (!focusedTiming || focusedTiming.end_ms === null))}
-              aria-pressed={loop || !!reviewLoop} onClick={() => {
-              if (reviewLoop) {
-                setReviewLoop(undefined);
-                setLoop(false);
-                return;
+            <button disabled={!media || (playbackLimit?.mode !== "repeat"
+              && (focusedTiming?.start_ms == null || focusedTiming.end_ms === null))}
+              aria-pressed={playbackLimit?.mode === "repeat"} onClick={() => {
+              if (playbackLimit?.mode === "repeat") setPlaybackLimit(undefined);
+              else if (focusedTiming?.start_ms != null && focusedTiming.end_ms !== null) {
+                setPlaybackLimit({ mode: "repeat", start: focusedTiming.start_ms, end: focusedTiming.end_ms });
+                mediaControls.current?.seek(focusedTiming.start_ms);
               }
-              if (!loop && focusedTiming?.start_ms != null) seek(focusedTiming.start_ms);
-              setLoop(!loop);
-            }}>Loop</button>
+            }}>Repeat selection</button>
           </section>
           <Waveform key={audioSetupRevision} projectId={snapshot.project_id} media={media} duration={duration} selected={focusedTiming} vocalRange={vocalRange}
-            zoom={zoom} speed={speed} loop={loop} reviewLoop={reviewLoop} focusWindow={focusWindow}
+            zoom={zoom} speed={speed} playbackLimit={playbackLimit} focusWindow={focusWindow}
             comparison={comparison} controls={mediaControls} onTime={setPlayhead}
-            onPlayback={setPlaying} onRegion={regionEdit} />
+            onPlayback={setPlaying} onSampleEnd={() => setPlaybackLimit(undefined)} onRegion={regionEdit} />
           <div>
-            <div className="mark-tools" role="group" aria-label="Vocal range">
-              <strong>Vocal range</strong>
+            <div className="mark-tools" role="group" aria-label="Where to listen">
+              <strong>Where to listen</strong>
               <div className="mark-pair">
-                <button disabled={!media || busy} onClick={() => act(() => apply(setVocalBoundary(snapshot, "start_ms", readPlayhead())))}>Set vocal start</button>
+                <button disabled={!media || busy} title="Set the start of the timing search at the playhead"
+                  onClick={() => act(() => apply(setVocalBoundary(snapshot, "start_ms", readPlayhead())))}>Start listening here</button>
                 {vocalRange?.start_ms != null && <button className="line-clock time-jump" disabled={!media}
-                  aria-label="Go to vocal start" onClick={() => seek(vocalRange.start_ms!)}>{clock(vocalRange.start_ms)}</button>}
+                  aria-label="Go to search start" onClick={() => seek(vocalRange.start_ms!)}>{clock(vocalRange.start_ms)}</button>}
               </div>
               <div className="mark-pair">
-                <button disabled={!media || busy} onClick={() => act(() => apply(setVocalBoundary(snapshot, "end_ms", readPlayhead())))}>Set vocal end</button>
+                <button disabled={!media || busy} title="Set the end of the timing search at the playhead"
+                  onClick={() => act(() => apply(setVocalBoundary(snapshot, "end_ms", readPlayhead())))}>Stop listening here</button>
                 {vocalRange?.end_ms != null && <button className="line-clock time-jump" disabled={!media}
-                  aria-label="Go to vocal end" onClick={() => seek(vocalRange.end_ms!)}>{clock(vocalRange.end_ms)}</button>}
+                  aria-label="Go to search end" onClick={() => seek(vocalRange.end_ms!)}>{clock(vocalRange.end_ms)}</button>}
               </div>
-              {vocalRange && <button disabled={busy} onClick={() => act(() => apply(clearVocalRange(snapshot)))}>Clear range</button>}
+              {vocalRange && <button disabled={busy} onClick={() => act(() => apply(clearVocalRange(snapshot)))}>Listen to whole song</button>}
             </div>
             <div className="mark-tools line-mark-tools" role="group" aria-label="Selected line timing">
               <strong>Selected line</strong>
@@ -645,7 +715,7 @@ function Studio() {
               <span>{matchedWords} / {totalWords} words timed</span>
               <label>Zoom <input type="range" aria-label="Waveform zoom" min="0" max="240" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /></label>
               <button disabled={busy} onClick={() => openLyricsEditor(snapshot.raw_lyrics)}>{totalWords ? "Edit lyrics" : "Enter lyrics"}</button>
-              <button aria-pressed={reviewOpen} onClick={() => setReviewOpen(!reviewOpen)} title="Shift-click lyrics to select a section">Timing review</button>
+              <button aria-pressed={reviewOpen} onClick={() => setReviewOpen(!reviewOpen)} title="Shift-click lyrics to select multiple lines">Review timings</button>
               <button disabled={!previous.length || busy} onClick={undo}>Undo</button>
               <button disabled={!next.length || busy} onClick={redo}>Redo</button>
             </div>
@@ -669,39 +739,44 @@ function Studio() {
           </div>
         </section>
         <aside className="inspector" aria-label="Timing inspector">
+          <section className="timing-search">
+            <h2>Find timings</h2>
+            <label>Audio to listen to
+              <select value={source} disabled={busy || !!aligning}
+                onChange={(event) => setTimingSource(event.target.value as TimingSource)}>
+                <option value="mix">Original song</option>
+                <option value="separated_vocals">Isolated vocals</option>
+                {snapshot.stem && <option value="vocal_stem">Linked vocal file</option>}
+              </select>
+            </label>
+            <p>{vocalRange ? "Listen from " + clock(vocalRange.start_ms ?? 0) + " to " + clock(vocalRange.end_ms ?? duration)
+              : "Listen through the whole song."}</p>
+            {source === "separated_vocals" && <p>Reduces the instruments before looking for words.</p>}
+            <div className="edit-tools">
+              <button className="accent" disabled={!canFindTimings} onClick={() => void align(source)}>Find timings for all lyrics</button>
+              <button disabled={!canFindTimings || !selected || selected.locked && selectionLines.length === 1}
+                onClick={() => { const selection = selectedAlignment(); if (selection) void align(source, setupStatus, selection); }}>
+                Find timings for {selectedScope}
+              </button>
+            </div>
+          </section>
           {aligning === snapshot.project_id && <section className="job-status">
             <p role="status">{stage}</p>
-            <button onClick={() => { void invoke("cancel_job", { id: snapshot.project_id }).catch((cause) => setError(String(cause))); setStage("Cancelling"); }}>Cancel alignment</button>
+            <button onClick={() => { void invoke("cancel_job", { id: snapshot.project_id }).catch((cause) => setError(String(cause))); setStage("Cancelling"); }}>Cancel search</button>
           </section>}
-          {candidate?.project === snapshot.project_id && <section className="job-status">
-            <p>Selection realignment is ready to review.</p>
-            <button className="accent" disabled={busy || !!aligning} onClick={() => void projectAction(async () => {
-              const applied = await invoke<Opened>("apply_candidate", { id: snapshot.project_id, candidate: candidate.id });
-              setCandidate(null);
-              return applied;
-            }, true)}>Apply selection realignment</button>
+          {selectedSuggestion && <section className="job-status">
+            <p>New timing suggestions for {selectedSuggestion.scope}.</p>
+            <button className="accent" disabled={busy || !!aligning}
+              onClick={() => useSuggestedTimings(selectedSuggestion.id)}>Use these timings</button>
           </section>}
-          {suggestVocals && <section className="job-status">
-            <p>The full mix left {missed} words untimed. Try a vocal pass and compare the results.</p>
-            <button disabled={busy || !media || !!aligning} onClick={() => void align(true)}>Retry with separated vocals</button>
-          </section>}
-          <StemControls project={snapshot} disabled={busy || !!aligning} playing={playing} readPlayhead={readPlayhead}
-            playMaster={(at) => { setReviewLoop(undefined); setLoop(false); mediaControls.current?.play(at); }}
-            pauseMaster={() => mediaControls.current?.pause()}
-            link={() => void projectAction(() => invoke("link_vocal_stem", { id: snapshot.project_id }), true)}
-            unlink={() => void projectAction(() => invoke("unlink_vocal_stem", { id: snapshot.project_id }), true)}
-            saveOffset={(offsetMs) => void projectAction(() => invoke("set_vocal_stem_offset", { id: snapshot.project_id, offsetMs }), true)}
-            align={() => void align(false, setupStatus, undefined, true)} />
           {reviewOpen && <TimingReview selected={selected} linesInSelection={selectionLines.length} items={review}
-            passes={passes} reviewIndex={reviewIndex} running={busy || !!aligning} canPlay={!!media}
-            focused={focused} canAccept={canAcceptReview} wordRange={!!word && selectionLines.length === 1}
-            onReview={(direction) => reviewLine((reviewIndex < 0 ? 0 : reviewIndex) + direction)}
-            onAccept={acceptReview} onPlay={playPass} onFocus={() => setFocused(!focused)}
-            onApply={(id, selection) => void projectAction(() => invoke("apply_candidate", {
-              id: snapshot.project_id, candidate: id,
-              selected: (selection ? selectionLines : snapshot.lines).map((line) => line.id),
-            }), true)}
-            onRealign={(withVocals) => { const scope = selectedAlignment(); if (scope) void align(withVocals, setupStatus, scope); }}
+            suggestions={suggestions} running={busy || !!aligning} canPlay={!!media}
+            focused={focused} canAccept={canAcceptReview} remaining={missing}
+            onReview={(direction) => reviewLine(reviewIndex < 0 ? (direction < 0 ? review.length - 1 : 0) : reviewIndex + direction)}
+            onAccept={acceptReview} onPlay={playReviewSample} onFocus={() => setFocused(!focused)}
+            onTryIsolated={canFindTimings && canSuggestIsolation ?
+              () => { setTimingSource("separated_vocals"); void align("separated_vocals"); } : undefined}
+            onApply={(id, selection) => useSuggestedTimings(id, (selection ? selectionLines : snapshot.lines).map((line) => line.id))}
             onMarkSection={() => {
               if (selectionLines.length) setSourceSection({ first: selectionLines[0].id, last: selectionLines.at(-1)!.id });
               setCopyPreview(undefined);
@@ -715,18 +790,24 @@ function Studio() {
               apply(copyPreview.project);
               setCopyPreview(undefined);
             })} onDismiss={() => setCopyPreview(undefined)} />}
+          <StemControls project={snapshot} disabled={busy || !!aligning} playing={playing} readPlayhead={readPlayhead}
+            playMaster={(at) => { setPlaybackLimit(undefined); mediaControls.current?.play(at); }}
+            pauseMaster={() => { mediaControls.current?.pause(); setPlaybackLimit(undefined); }}
+            link={() => void projectAction(() => invoke("link_vocal_stem", { id: snapshot.project_id }), true)}
+            unlink={() => void projectAction(() => invoke("unlink_vocal_stem", { id: snapshot.project_id }), true)}
+            saveOffset={(offsetMs) => void projectAction(() => invoke("set_vocal_stem_offset", { id: snapshot.project_id, offsetMs }), true)} />
           <h2>Timing inspector</h2>
           {selected && <>
             <p className="selected-copy">{selected.text || "Blank line"}</p>
             {selected.words.length > 0 && <label className="word-select">Timing target
               <select value={wordId || ""} onChange={(event) => setWordId(event.target.value || undefined)}>
-                <option value="">Line boundaries</option>
-                {selected.words.map((item, index) => <option key={item.id} value={item.id}>{index + 1}. {item.text}{item.source === "manual" ? " (manual anchor)" : item.start_ms === null ? " (untimed)" : ""}</option>)}
+                <option value="">Whole line</option>
+                {selected.words.map((item) => <option key={item.id} value={item.id}>{item.text}{item.source === "manual" ? " (set by hand)" : item.start_ms === null ? " (untimed)" : ""}</option>)}
               </select>
             </label>}
             {reviewOpen && word && <div className="edit-tools">
-              <button onClick={() => setWordRangeStart(word.id)}>Set first word of range</button>
-              {wordRangeStart && <button onClick={() => setWordRangeStart(undefined)}>Clear word range</button>}
+              <button onClick={() => setWordRangeStart(word.id)}>Start word selection here</button>
+              {wordRangeStart && <button onClick={() => setWordRangeStart(undefined)}>Select just this word</button>}
             </div>}
             <Boundaries key={[selected.id, word?.id, (word || selected).start_ms, (word || selected).end_ms].join(":")}
               line={selected} word={word} readPlayhead={readPlayhead} seek={seek} canMark={!!media && !busy} onSave={(start, end) => {
@@ -756,10 +837,10 @@ function Studio() {
               } : line) });
             }}/> Lock word timing</label>}
             {word?.source === "manual" && <button disabled={busy || selected.locked || word.locked}
-              onClick={() => act(() => apply(releaseTiming(snapshot, selected.id, word.id)))}>Let alignment retime word</button>}
+              onClick={() => act(() => apply(releaseTiming(snapshot, selected.id, word.id)))}>Clear manual word timing</button>}
             {!word && selected.source === "manual" && selected.start_ms !== null &&
               (selected.fixed_start !== false || (selected.fixed_end !== false && selected.end_ms !== null)) &&
-              <button disabled={busy || selected.locked} onClick={() => act(() => apply(releaseTiming(snapshot, selected.id)))}>Release line anchors</button>}
+              <button disabled={busy || selected.locked} onClick={() => act(() => apply(releaseTiming(snapshot, selected.id)))}>Let automatic timing move this line</button>}
             <div className="edit-tools">
               <button disabled={!word || busy || selected.locked || selected.words[0]?.id === word.id}
                 onClick={() => act(() => { if (word) apply(splitLine(snapshot, selected.id, word.id)); })}>Split before word</button>
@@ -792,7 +873,7 @@ function Studio() {
     </div>
     <footer className="footer">
       {error ? <span role="alert" className="problem">{error}</span> : <span role="status">{busy ? "Working…" : status || (dirty ? "Saving edits…" : snapshot ? `Saved · revision ${saved.current?.revision ?? snapshot.revision}` : "Ready")}</span>}
-      <span className="shortcuts">{reviewOpen ? "A accept and next · Shift-click select lines · Alt and arrow nudge start · add Shift for end"
+      <span className="shortcuts">{reviewOpen ? "A lock and go to next · Shift-click select lines · Alt and arrow nudge start · add Shift for end"
         : "Space play · S line start · E line end · T start and advance"}</span>
     </footer>
     <dialog className="export-preview" ref={previewDialog} onClose={() => setPreview(null)}>
@@ -826,14 +907,18 @@ function Studio() {
           ...snapshot, lines: snapshot.lines.map((line) => line.text.trim() ? { ...line, locked: true } : line),
         });
       }} save={save} close={() => setLookupOpen(null)} />}
-    {setupOpen && <Setup current={setupStatus} forVocalRetry={setupOpen === "vocals"} close={() => setSetupOpen(null)}
+    {setupOpen && <Setup current={setupStatus} forVocalRetry={setupOpen === "vocals"} close={() => { pendingVocals.current = undefined; setSetupOpen(null); }}
       complete={(result, installedVocals) => {
       if (!setupStatus?.runtime || !setupStatus.tools) setAudioSetupRevision((revision) => revision + 1);
       setSetupStatus(result);
       setError("");
       if (setupOpen === "vocals" && installedVocals) {
         setSetupOpen(null);
-        void align(true, result, pendingSelection.current);
+        const retry = pendingVocals.current;
+        pendingVocals.current = undefined;
+        if (retry && retry.project === useEditor.getState().snapshot?.project_id) {
+          void align("separated_vocals", result, retry.selection);
+        }
       }
     }} />}
   </div>;

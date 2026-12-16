@@ -3,10 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import type { Project } from "./types";
 
 export function StemControls({ project, disabled, playing, readPlayhead, playMaster, pauseMaster,
-  link, unlink, saveOffset, align }: {
+  link, unlink, saveOffset }: {
   project: Project; disabled: boolean; playing: boolean;
   readPlayhead: () => number; playMaster: (time: number) => void; pauseMaster: () => void;
-  link: () => void; unlink: () => void; saveOffset: (time: number) => void; align: () => void;
+  link: () => void; unlink: () => void; saveOffset: (time: number) => void;
 }) {
   const stem = project.stem;
   const [offset, setOffset] = useState(String(stem?.offset_ms ?? 0));
@@ -47,7 +47,7 @@ export function StemControls({ project, disabled, playing, readPlayhead, playMas
     const at = readPlayhead();
     const local = at - stem.offset_ms;
     if (local < 0 || local >= stem.duration_ms) {
-      setProblem("Move the master playhead inside the stem’s current time range.");
+      setProblem("Move the playhead to a point covered by the vocal file.");
       return;
     }
     auditionPosition.current = at;
@@ -76,25 +76,24 @@ export function StemControls({ project, disabled, playing, readPlayhead, playMas
   }
 
   return <details className="stem-tools">
-    <summary>Vocal stem{stem ? " · Linked" : ""}</summary>
-    <button disabled={disabled} onClick={link}>{stem ? "Relink stem" : "Choose vocal stem"}</button>
+    <summary>Separate vocal file{stem ? " · Linked" : ""}</summary>
+    <button disabled={disabled} onClick={link}>{stem ? "Change vocal file" : "Choose vocal file"}</button>
     {stem && <>
       <p>{stem.path.replaceAll("\\", "/").split("/").at(-1)}</p>
-      <label>Stem offset (ms)
+      <label>Vocal file offset (ms)
         <input type="number" step="1" value={offset} disabled={disabled} onChange={(event) => setOffset(event.target.value)} />
       </label>
-      <p>Positive values start the stem later on the master timeline.</p>
+      <p>A positive offset moves the vocal file later in the song.</p>
       <div className="edit-tools">
         <button disabled={disabled || offset.trim() === "" || !Number.isInteger(Number(offset)) || Number(offset) === stem.offset_ms}
           onClick={() => saveOffset(Number(offset))}>Save offset</button>
         <button disabled={disabled} onClick={unlink}>Unlink</button>
       </div>
       <div className="edit-tools">
-        <button disabled={disabled} onClick={() => { stop(); playMaster(auditionPosition.current ?? readPlayhead()); }}>Hear master</button>
+        <button disabled={disabled} onClick={() => { stop(); playMaster(auditionPosition.current ?? readPlayhead()); }}>Play original song</button>
         <button disabled={disabled} onClick={() => active || loading ? stop() : void playStem()}>
-          {active ? "Stop stem" : loading ? "Cancel preview" : "Hear stem at playhead"}
+          {active ? "Stop vocal file" : loading ? "Cancel preview" : "Play vocal file here"}
         </button>
-        <button disabled={disabled} onClick={align}>Align with stem</button>
       </div>
     </>}
     {problem && <p className="problem" role="alert">{problem}</p>}

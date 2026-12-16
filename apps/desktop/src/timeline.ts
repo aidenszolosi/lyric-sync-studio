@@ -56,7 +56,7 @@ export function setVocalBoundary(project: Project, edge: "start_ms" | "end_ms", 
   const start = range.start_ms ?? 0;
   const end = range.end_ms ?? project.audio.duration_ms;
   if (!Number.isInteger(time) || start < 0 || start >= end || end > project.audio.duration_ms) {
-    throw new Error("Set the vocal start before the vocal end, within the recording.");
+    throw new Error("Set the search start before the search end, within the song.");
   }
   return { ...project, vocal_range: range };
 }

@@ -244,3 +244,13 @@ The headless desktop commands exercise the same project store and alignment supe
 - In-app video playback and a clean Windows VM install remain open. Desktop verification for this slice used the headless executable.
 
 The unsigned x64 installer is 14,149,292 bytes with SHA-256 `cff9d8146a0979d1047323ec31f08ac4e3bcc814aca1fb45285d0589431ceda6`. The extracted desktop executable matched the binary used for the headless test, and the embedded rendering and alignment engine files matched the repository.
+
+### Windows 0.1.8 timing controls and playback
+
+The reported 135-word shortfall came from a saved original-song result that searched the marked 15.586–175.309 second window. It timed 320 of 455 words and 49 of 59 lines. The earlier whole-song search also timed 320 words. A read-only replay from the same saved revision and marked window timed 356 words and 49 lines after isolating vocals. The additional 36 word timings are model estimates. The replay did not change the project database or the recording.
+
+The editor groups the listening window, audio source, search scope and suggested timings under separate labels. It shows result coverage beside the result. The remaining count uses the current edit and excludes locked words and lines. Changing the listening window hides older results until a result for that window is available. The results offer a direct retry with instruments reduced when many words still need timing.
+
+Review navigation seeks without starting playback. A sample plays once, and the transport repeats only when **Repeat selection** is enabled. Saving suggested timings clears a sample or repeat. Regression tests cover query scope, the live untimed-word count and playback boundaries.
+
+Python passed 46 tests, the Rust host passed eight, and the frontend passed 12 and built in production mode. The extracted installer upgraded the isolated 0.1.7 runtime to 0.1.8 with `UV_OFFLINE=1`. Its model and FFmpeg were ready afterward. The installer is 14,172,747 bytes with SHA-256 `8eb562d8b95b3776b2060e2f3b61086f5048e8622e70493df129cb6e136ba09c`. The extracted executable differed from the build only by Tauri's three-byte NSIS bundle marker. The playback checks ran as frontend unit tests.

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { atOrBefore, editWord, markLineAt, mergeWithNext, moveLine, offsetLines, releaseTiming, setVocalBoundary,
   splitLine, useEditor } from "../src/timeline";
 import type { Line, Project, Timing } from "../src/types";
-import { copySectionTiming, reviewItems } from "../src/timingReview";
+import { copySectionTiming, outstandingWords, playbackAtBoundary, reviewItems, timingInputKey } from "../src/timingReview";
 
 const timing = (id: string, text: string, start: number, end: number): Timing => ({
   id, text, start_ms: start, end_ms: end, state: "aligned", source: "model", reason: null, locked: false, confidence: null,
@@ -105,7 +105,7 @@ describe("timeline edits", () => {
     expect(releaseTiming(marked, "first", "blue").lines[0].words[1].start_ms).toBeNull();
   });
 
-  it("queues candidate disagreements and loops on the shared recording", () => {
+  it("queues timing differences for review on the shared recording", () => {
     const project = fixture();
     const passes = [
       { id: "raw", signal: "mix" as const, lines: project.lines },
@@ -114,8 +114,36 @@ describe("timeline edits", () => {
       ] },
     ];
     expect(reviewItems(project, passes)).toEqual([{
-      lineId: "first", reasons: ["Passes disagree"], playback: { start: 0, end: 1600 },
+      lineId: "first", reasons: ["The suggested timings differ"], playback: { start: 0, end: 1600 },
     }]);
+  });
+
+  it("keeps suggestions after a timing edit and invalidates them when the listening window changes", () => {
+    const project = fixture();
+    const key = timingInputKey(project);
+    expect(timingInputKey(moveLine(project, "first", 20))).toBe(key);
+    expect(timingInputKey(setVocalBoundary(project, "start_ms", 30))).not.toBe(key);
+  });
+
+  it("updates the remaining-word count when timings are corrected or locked", () => {
+    const before = fixture();
+    const draft = structuredClone(before);
+    draft.lines[0].words[1].start_ms = null;
+    draft.lines[1].words[0].start_ms = null;
+    const suggestion = { id: "original", signal: "mix" as const, lines: structuredClone(draft.lines) };
+    expect(outstandingWords(draft, suggestion)).toEqual({ untimed: 1, editable: 2 });
+    expect(outstandingWords(before, suggestion)).toEqual({ untimed: 0, editable: 2 });
+    draft.lines[0].locked = true;
+    expect(outstandingWords(draft, suggestion)).toEqual({ untimed: 0, editable: 0 });
+  });
+
+  it("plays review samples once and repeats only with Repeat selection enabled", () => {
+    const sample = { mode: "sample" as const, start: 300, end: 1200 };
+    expect(playbackAtBoundary(sample, true, 1199)).toBeUndefined();
+    expect(playbackAtBoundary(sample, true, 1200)).toBe("pause");
+    expect(playbackAtBoundary({ ...sample, mode: "repeat" }, true, 1200)).toBe("repeat");
+    expect(playbackAtBoundary(sample, false, 1300)).toBeUndefined();
+    expect(playbackAtBoundary(undefined, true, 1300)).toBeUndefined();
   });
 
   it("previews relative line and word positions for a later repeated section", () => {

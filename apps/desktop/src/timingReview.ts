@@ -10,10 +10,39 @@ export type Candidate = {
 };
 
 export type PlaybackWindow = { start: number; end: number };
+export type PlaybackLimit = PlaybackWindow & { mode: "sample" | "repeat" };
 export type ReviewItem = { lineId: string; reasons: string[]; playback: PlaybackWindow };
 
 const GAP_MS = 6_000;
 const DISAGREEMENT_MS = 250;
+
+export function timingInputKey(project: Project) {
+  return JSON.stringify([
+    project.project_id, project.raw_lyrics, project.audio.sha256, project.metadata.language,
+    project.vocal_range ? [project.vocal_range.start_ms, project.vocal_range.end_ms] : null, project.stem ?? null,
+  ]);
+}
+
+export function outstandingWords(project: Project, result: Candidate) {
+  const missing = new Set(result.lines.flatMap((line) => line.words
+    .filter((word) => word.start_ms === null).map((word) => word.id)));
+  let editable = 0;
+  let untimed = 0;
+  for (const line of project.lines) {
+    if (line.locked) continue;
+    for (const word of line.words) {
+      if (word.locked) continue;
+      editable++;
+      if (word.start_ms === null && missing.has(word.id)) untimed++;
+    }
+  }
+  return { untimed, editable };
+}
+
+export function playbackAtBoundary(limit: PlaybackLimit | undefined, playing: boolean, position: number) {
+  if (!limit || !playing || position < limit.end) return;
+  return limit.mode === "repeat" ? "repeat" : "pause";
+}
 
 export function reviewItems(project: Project, candidates: Candidate[]): ReviewItem[] {
   const mix = new Map(candidates.find((candidate) => candidate.signal === "mix")?.lines.map((line) => [line.id, line]));
@@ -44,7 +73,7 @@ export function reviewItems(project: Project, candidates: Candidate[]): ReviewIt
         return alternate && alternate.id === word.id &&
           (different(word.start_ms, alternate.start_ms) || different(word.end_ms, alternate.end_ms));
       }))) {
-      reasons.push("Passes disagree");
+      reasons.push("The suggested timings differ");
     }
     if (!reasons.length) continue;
     const next = futureStart.get(line.id) ?? project.audio.duration_ms;
