@@ -174,17 +174,30 @@ impl ProjectStore {
         project: &str,
         revision: i64,
         payload: &str,
+        prepared: &Value,
     ) -> ProjectResult<()> {
         if payload.len() != 64 || !payload.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err("Invalid publication payload hash".into());
         }
+        let data =
+            serde_json::json!({"state": "unknown", "payload_hash": payload, "prepared": prepared});
         self.connection.execute(
             "INSERT INTO publish_receipts
-             VALUES (?1,?2,?3,?4,json_object('state','unknown','payload_hash',?4),
+             VALUES (?1,?2,?3,?4,?5,
                      strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-            params![id, project, revision, payload],
+            params![id, project, revision, payload, data.to_string()],
         )?;
         Ok(())
+    }
+
+    pub fn latest_publish_receipt(&self, project: &str) -> ProjectResult<Option<(String, Value)>> {
+        let entry: Option<(String, String)> = self.connection.query_row(
+            "SELECT id,provider_response FROM publish_receipts WHERE project_id=?1 ORDER BY rowid DESC LIMIT 1",
+            params![project], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        entry
+            .map(|(id, encoded)| Ok((id, serde_json::from_str(&encoded)?)))
+            .transpose()
     }
 
     pub fn finish_publish_receipt(&mut self, id: &str, receipt: &Value) -> ProjectResult<()> {
@@ -196,13 +209,13 @@ impl ProjectStore {
             .ok_or("Receipt has no timestamp")?;
         if !matches!(
             receipt["state"].as_str(),
-            Some("accepted" | "verified" | "unknown")
+            Some("accepted" | "verified" | "unknown" | "rejected" | "cancelled")
         ) {
             return Err("Unrecognized publication receipt state".into());
         }
         if self.connection.execute(
-            "UPDATE publish_receipts SET provider_response=?3,created_at=?4
-             WHERE id=?1 AND payload_sha256=?2 AND json_extract(provider_response,'$.state')='unknown'",
+            "UPDATE publish_receipts SET provider_response=json_patch(provider_response,?3),created_at=?4
+             WHERE id=?1 AND payload_sha256=?2 AND json_extract(provider_response,'$.state') IN ('unknown','accepted')",
             params![id, payload, receipt.to_string(), created_at],
         )? != 1 {
             return Err("Publication receipt does not match its reserved payload".into());
@@ -560,7 +573,8 @@ mod tests {
         let mut db = ProjectStore::migrate(Connection::open_in_memory().unwrap()).unwrap();
         db.save_revision(&fixture(), 0).unwrap();
         let hash = "a".repeat(64);
-        db.reserve_publish_receipt("receipt", ID, 1, &hash).unwrap();
+        db.reserve_publish_receipt("receipt", ID, 1, &hash, &json!({"payload": "fixture"}))
+            .unwrap();
         let current: String = db.connection.query_row(
             "SELECT json_extract(provider_response,'$.state') FROM publish_receipts WHERE id='receipt'",
             [], |row| row.get(0),

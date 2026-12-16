@@ -1,5 +1,5 @@
 use super::supervisor::ProcessGroup;
-use super::{err, get_snapshot, managed_python, AppResult, Studio};
+use super::{err, get_snapshot, managed_python, AppResult, Opened, Studio};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -129,6 +129,141 @@ fn cached_record(
     Err("Look up this LRCLIB recording again before importing it.".into())
 }
 
+fn close_duration(snapshot: &Value, record: &Value) -> AppResult<()> {
+    let seconds = record["duration_seconds"]
+        .as_f64()
+        .ok_or("Missing LRCLIB duration.")?;
+    let local_ms = snapshot["audio"]["duration_ms"]
+        .as_f64()
+        .ok_or("Missing source duration.")?;
+    if (seconds - local_ms / 1000.0).abs() > 2.0 {
+        return Err("This audio differs from the LRCLIB recording by more than two seconds. Choose the matching recording.".into());
+    }
+    Ok(())
+}
+
+fn link_record(snapshot: &mut Value, record: &Value) {
+    for field in ["title", "artist", "album"] {
+        snapshot["metadata"][field] = record[field].clone();
+    }
+    snapshot["lrclib_record_id"] = record["id"].clone();
+}
+
+fn record_key(id: i64) -> String {
+    format!("lrclib/v1/record/{id}")
+}
+
+#[tauri::command]
+pub async fn lrclib_search(
+    app: AppHandle,
+    title: String,
+    artist: String,
+    album: String,
+) -> AppResult<Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = provider_result(provider_request(
+            "search",
+            &json!({"title": title, "artist": artist, "album": album}),
+            None,
+        )?)?;
+        let studio = app.state::<Studio>();
+        let mut store = studio.store.lock().map_err(err)?;
+        if let Some(records) = result["records"].as_array() {
+            for record in records {
+                if let Some(id) = record["id"].as_i64() {
+                    store.put_setting(&record_key(id), record).map_err(err)?;
+                }
+            }
+        }
+        Ok(json!({"data": result, "cached": false, "stale": false}))
+    })
+    .await
+    .map_err(err)?
+}
+
+pub fn import_discovered(
+    studio: &Studio,
+    snapshot: Value,
+    id: i64,
+    timings: bool,
+) -> AppResult<Value> {
+    let record = studio
+        .store
+        .lock()
+        .map_err(err)?
+        .get_setting(&record_key(id))
+        .map_err(err)?
+        .ok_or("Search for this recording again before starting a project.")?;
+    close_duration(&snapshot, &record)?;
+    for field in ["title", "artist"] {
+        let local = snapshot["metadata"][field].as_str().unwrap_or("").trim();
+        let expected = record[field].as_str().unwrap_or("").trim();
+        if !local.is_empty() && local.to_lowercase() != expected.to_lowercase() {
+            return Err("The audio tags and selected LRCLIB recording disagree. Choose matching audio, or import text from an audio-first project.".into());
+        }
+    }
+    import_record(snapshot, &record, timings, true)
+}
+
+fn import_record(
+    snapshot: Value,
+    record: &Value,
+    timings: bool,
+    publish_back: bool,
+) -> AppResult<Value> {
+    let mode = if timings { "timings" } else { "import" };
+    let mut result = provider_result(provider_request(
+        mode,
+        &json!({"snapshot": snapshot, "record": record}),
+        None,
+    )?)?;
+    if publish_back {
+        link_record(&mut result, record);
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn lrclib_import_timings(
+    app: AppHandle,
+    id: String,
+    imported: ImportedLyrics,
+) -> AppResult<Opened> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let studio = app.state::<Studio>();
+        let snapshot = get_snapshot(&studio, &id)?;
+        let revision = snapshot["revision"].as_i64().ok_or("Invalid revision.")?;
+        let record = cached_record(
+            &studio,
+            &snapshot,
+            imported.record_id,
+            imported.include_versions,
+        )?;
+        close_duration(&snapshot, &record)?;
+        let mut result = import_record(snapshot, &record, true, imported.publish_back)?;
+        if !imported.publish_back {
+            result
+                .as_object_mut()
+                .ok_or("Invalid imported project.")?
+                .remove("lrclib_record_id");
+        }
+        result["revision"] = json!(revision.checked_add(1).ok_or("Revision limit reached.")?);
+        studio
+            .store
+            .lock()
+            .map_err(err)?
+            .save_revision(&result, revision)
+            .map_err(err)?;
+        let media = studio.sources.lock().map_err(err)?.get(&id).cloned();
+        Ok(Opened {
+            snapshot: result,
+            media,
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
 pub fn apply_import(
     studio: &Studio,
     prior: &Value,
@@ -137,19 +272,8 @@ pub fn apply_import(
 ) -> AppResult<()> {
     let record = cached_record(studio, prior, imported.record_id, imported.include_versions)?;
     if imported.publish_back {
-        let seconds = record["duration_seconds"]
-            .as_f64()
-            .ok_or("Missing LRCLIB duration.")?;
-        let local_ms = prior["audio"]["duration_ms"]
-            .as_f64()
-            .ok_or("Missing source duration.")?;
-        if (seconds - local_ms / 1000.0).abs() > 2.0 {
-            return Err("This LRCLIB duration differs from the recording. Import the text without linking the record.".into());
-        }
-        for field in ["title", "artist", "album"] {
-            updated["metadata"][field] = record[field].clone();
-        }
-        updated["lrclib_record_id"] = json!(imported.record_id);
+        close_duration(prior, &record)?;
+        link_record(updated, &record);
     } else if let Some(fields) = updated.as_object_mut() {
         fields.remove("lrclib_record_id");
     }
@@ -325,16 +449,62 @@ pub async fn confirm_publish(
         let receipt = (|| {
             let receipt_id = uuid::Uuid::new_v4().to_string();
             let digest = prepared["payload_hash"].as_str().ok_or("The prepared publication has no payload hash.")?;
-            studio.store.lock().map_err(err)?.reserve_publish_receipt(&receipt_id, &id, revision, digest).map_err(err)?;
-            let receipt = provider_result(provider_request("confirm", &json!({
+            studio.store.lock().map_err(err)?.reserve_publish_receipt(&receipt_id, &id, revision, digest, &prepared).map_err(err)?;
+            let reply = provider_request("confirm", &json!({
                 "prepared":prepared, "project_id":id, "revision":revision, "confirmation_hash":hash,
                 "acknowledge_existing":acknowledge_existing,
-            }), Some(&cancel_file))?)?;
+            }), Some(&cancel_file));
+            let receipt = match reply.and_then(provider_result) {
+                Ok(value) => value,
+                Err(_) => return Ok(Some(json!({"state": "unknown", "record_id": null, "can_check": true}))),
+            };
             studio.store.lock().map_err(err)?.finish_publish_receipt(&receipt_id, &receipt).map_err(err)?;
             Ok::<_, String>(Some(receipt))
         })();
         *studio.publication.lock().map_err(err)? = Publication::Idle;
         receipt
+    }).await.map_err(err)?
+}
+
+fn public_receipt(mut receipt: Value) -> Value {
+    if let Some(fields) = receipt.as_object_mut() {
+        let can_check = fields.remove("prepared").is_some()
+            && matches!(fields["state"].as_str(), Some("accepted" | "unknown"));
+        fields.insert("can_check".into(), json!(can_check));
+    }
+    receipt
+}
+
+#[tauri::command]
+pub fn publication_status(
+    studio: tauri::State<'_, Studio>,
+    id: String,
+) -> AppResult<Option<Value>> {
+    let latest = studio
+        .store
+        .lock()
+        .map_err(err)?
+        .latest_publish_receipt(&id)
+        .map_err(err)?;
+    Ok(latest.map(|(_, receipt)| public_receipt(receipt)))
+}
+
+#[tauri::command]
+pub async fn check_publish(app: AppHandle, id: String) -> AppResult<Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let studio = app.state::<Studio>();
+        let (receipt_id, receipt) = studio.store.lock().map_err(err)?.latest_publish_receipt(&id).map_err(err)?
+            .ok_or("There is no stored publication for this project.")?;
+        if !matches!(receipt["state"].as_str(), Some("unknown" | "accepted")) || receipt["prepared"].is_null() {
+            return Err("There is no interrupted publication with a saved payload to check.".into());
+        }
+        let checked = provider_result(provider_request("check", &json!({
+            "prepared": receipt["prepared"], "status": receipt["status"], "accepted": receipt["state"] == "accepted",
+        }), None)?)?;
+        studio.store.lock().map_err(err)?.finish_publish_receipt(&receipt_id, &checked).map_err(err)?;
+        let mut public = checked;
+        public["can_check"] = json!(matches!(public["state"].as_str(), Some("accepted" | "unknown")));
+        Ok(public)
     }).await.map_err(err)?
 }
 

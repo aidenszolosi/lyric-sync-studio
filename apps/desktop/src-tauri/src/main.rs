@@ -256,6 +256,8 @@ async fn create_project(
     app: AppHandle,
     lyrics: String,
     allow_empty: Option<bool>,
+    record_id: Option<i64>,
+    import_timings: Option<bool>,
 ) -> AppResult<Option<Opened>> {
     tauri::async_runtime::spawn_blocking(move || {
         if lyrics.len() > 2 * 1024 * 1024 {
@@ -273,12 +275,20 @@ async fn create_project(
             .arg(&audio)
             .arg("--lyrics")
             .arg(reference);
-        if allow_empty.unwrap_or_default() {
+        if allow_empty.unwrap_or_default() || record_id.is_some() {
             command.arg("--allow-empty");
         }
         let content = checked_output(command.output().map_err(err)?)?;
-        let snapshot: Value = serde_json::from_slice(&content).map_err(err)?;
+        let mut snapshot: Value = serde_json::from_slice(&content).map_err(err)?;
         let studio = app.state::<Studio>();
+        if let Some(record_id) = record_id {
+            snapshot = lrclib::import_discovered(
+                &studio,
+                snapshot,
+                record_id,
+                import_timings.unwrap_or_default(),
+            )?;
+        }
         studio
             .store
             .lock()
@@ -563,9 +573,13 @@ fn main() {
             jobs::cancel_job,
             jobs::apply_candidate,
             lrclib::lrclib_lookup,
+            lrclib::lrclib_search,
+            lrclib::lrclib_import_timings,
             lrclib::lrclib_reference,
             lrclib::prepare_publish,
             lrclib::confirm_publish,
+            lrclib::publication_status,
+            lrclib::check_publish,
             lrclib::cancel_publish
         ])
         .run(tauri::generate_context!())

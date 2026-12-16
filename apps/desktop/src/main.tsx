@@ -82,7 +82,7 @@ function Studio() {
   const [candidate, setCandidate] = useState<{ project: string; id: string } | null>(null);
   const [stage, setStage] = useState("");
   const [preview, setPreview] = useState<string | null>(null);
-  const [lookupOpen, setLookupOpen] = useState(false);
+  const [lookupOpen, setLookupOpen] = useState<"project" | "search" | null>(null);
   const [setupOpen, setSetupOpen] = useState<"engine" | "vocals" | null>(null);
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
   const [audioSetupRevision, setAudioSetupRevision] = useState(0);
@@ -219,7 +219,7 @@ function Studio() {
     setLyrics(text);
     setLyricsImport(imported ? { ...imported, original: text } : null);
     setScreen("edit");
-    setLookupOpen(false);
+    setLookupOpen(null);
   }
 
   function newProject() {
@@ -235,7 +235,7 @@ function Studio() {
     }
     const reference = lyrics.trim() ? lyrics : "";
     void projectAction(() => invoke("create_project", { lyrics: reference, allowEmpty: findLyrics })).then((created) => {
-      if (created && findLyrics) setLookupOpen(true);
+      if (created && findLyrics) setLookupOpen("project");
     });
   }
 
@@ -409,7 +409,8 @@ function Studio() {
               });
             }, true)}>Save lyrics</button> :
             <>
-              <button className="accent" disabled={busy} onClick={() => chooseAudio(true)}>Choose audio and find lyrics</button>
+              <button className="accent" disabled={busy} onClick={() => setLookupOpen("search")}>Find recording on LRCLIB</button>
+              <button disabled={busy} onClick={() => chooseAudio(true)}>Choose audio and find lyrics</button>
               <button disabled={busy || !lyrics.trim()} onClick={() => chooseAudio(false)}>Choose source audio</button>
             </>}
           {snapshot && <button disabled={busy} onClick={() => setScreen("project")}>Return to project</button>}
@@ -419,7 +420,7 @@ function Studio() {
           <div className="track">
             <div><h1>{nameOf(snapshot)}</h1><p>{snapshot.metadata.artist || "Local project"} <span aria-hidden="true">·</span> {clock(duration)}</p></div>
             <div className="button-row track-actions">
-              <button onClick={() => setLookupOpen(true)} disabled={busy}>LRCLIB lyrics</button>
+              <button onClick={() => setLookupOpen("project")} disabled={busy}>LRCLIB lyrics</button>
               <button onClick={() => void projectAction(() => invoke("relink_audio", { id: snapshot.project_id }))} disabled={busy}>{media ? "Relink audio" : "Link audio"}</button>
               <button className="accent" onClick={() => void align()} disabled={busy || !media || !totalWords || !!aligning || setupStatus === null}>{timed.length ? "Realign" : "Align"}</button>
               <button onClick={() => void align(true)} disabled={busy || !media || !totalWords || !!aligning || setupStatus === null}>Retry with separated vocals</button>
@@ -569,7 +570,11 @@ function Studio() {
             <button disabled={busy} onClick={() => void runExport(true)}>Preview export</button>
           </section>
         </aside>
-      </> : <section className="welcome"><h1>Start a project</h1><p>Open an existing alignment or add a recording.</p><button className="accent" onClick={newProject}>New project</button></section>}
+      </> : <section className="welcome"><h1>Start a project</h1>
+        <div className="button-row">
+          <button className="accent" onClick={newProject}>New project</button>
+          <button onClick={() => setLookupOpen("search")}>Find recording on LRCLIB</button>
+        </div></section>}
     </div>
     <footer className="footer">
       {error ? <span role="alert" className="problem">{error}</span> : <span role="status">{busy ? "Working…" : status || (dirty ? "Saving edits…" : snapshot ? `Saved · revision ${saved.current?.revision ?? snapshot.revision}` : "Ready")}</span>}
@@ -585,13 +590,27 @@ function Studio() {
         <button className="accent" disabled={busy} onClick={() => void runExport()}>Save export</button>
       </div>
     </dialog>
-    {lookupOpen && snapshot && <Lookup project={snapshot} update={(metadata) => apply({ ...snapshot, metadata })}
-      editLyrics={openLyricsEditor} unlink={() => {
+    {lookupOpen && <Lookup project={lookupOpen === "project" ? snapshot ?? undefined : undefined} error={error}
+      update={(metadata) => { if (snapshot) apply({ ...snapshot, metadata }); }}
+      editLyrics={openLyricsEditor} importTimings={async (imported) => {
+        if (snapshot && await projectAction(() => invoke("lrclib_import_timings", { id: snapshot.project_id, imported }), true)) {
+          setLookupOpen(null);
+        }
+      }} startProject={async (recordId, importTimings) => {
+        if (await projectAction(() => invoke("create_project", { lyrics: "", recordId, importTimings }))) {
+          setLookupOpen(null);
+          const imported = useEditor.getState().snapshot;
+          if (imported && !importTimings) openLyricsEditor(imported.raw_lyrics);
+        }
+      }} unlink={() => {
+        if (!snapshot) return;
         const { lrclib_record_id, ...local } = snapshot;
         apply(local);
-      }} lockReviewed={() => apply({
-        ...snapshot, lines: snapshot.lines.map((line) => line.text.trim() ? { ...line, locked: true } : line),
-      })} save={save} close={() => setLookupOpen(false)} />}
+      }} lockReviewed={() => {
+        if (snapshot) apply({
+          ...snapshot, lines: snapshot.lines.map((line) => line.text.trim() ? { ...line, locked: true } : line),
+        });
+      }} save={save} close={() => setLookupOpen(null)} />}
     {setupOpen && <Setup current={setupStatus} forVocalRetry={setupOpen === "vocals"} close={() => setSetupOpen(null)}
       complete={(result, installedVocals) => {
       if (!setupStatus?.runtime || !setupStatus.tools) setAudioSetupRevision((revision) => revision + 1);

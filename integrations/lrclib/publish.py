@@ -46,6 +46,7 @@ class Receipt:
     timestamp_utc: str
     status: int | None
     record_id: int | None
+    message: str | None = None
 
 
 class AmbiguousPublication(ProviderError):
@@ -54,8 +55,15 @@ class AmbiguousPublication(ProviderError):
         self.status = status
 
 
+class RejectedPublication(ProviderError):
+    def __init__(self, status, retry_after=None):
+        super().__init__("rejected", f"LRCLIB rejected the submission with HTTP {status}.", retry_after)
+        self.status = status
+
+
 class Transport(Protocol):
     def exact(self, signature: Signature) -> Record | None: ...
+    def by_id(self, record_id: int) -> Record | None: ...
     def challenge(self) -> tuple[str, str]: ...
     def publish_once(self, payload: bytes, token: str) -> int: ...
 
@@ -134,10 +142,9 @@ def confirm(prepared, *, project_id, revision, confirmation_hash, acknowledge_ex
         raise ProviderError("existing_record", "Review the existing LRCLIB record before adding another version.")
     if cancel():
         raise ProviderError("cancelled", "Publishing was cancelled.")
-    if prepared.target_record_id is not None:
-        current = transport.exact(prepared.signature)
-        if current != prepared.existing:
-            raise ProviderError("record_changed", "The imported LRCLIB record changed. Prepare and review publication again.")
+    current = transport.exact(prepared.signature)
+    if current != prepared.existing:
+        raise ProviderError("record_changed", "The LRCLIB record changed. Prepare and review publication again.")
     prefix, target = transport.challenge()
     token = solve(prefix, target, cancel)
     if cancel():
@@ -145,30 +152,45 @@ def confirm(prepared, *, project_id, revision, confirmation_hash, acknowledge_ex
     ambiguous = False
     try:
         status = transport.publish_once(prepared.payload, token)
+    except RejectedPublication as exc:
+        return Receipt("rejected", prepared.payload_hash, datetime.now(timezone.utc).isoformat(),
+                       exc.status, None, str(exc))
     except AmbiguousPublication as exc:
         ambiguous = True
         status = exc.status
 
+    return check_publication(prepared, status, transport=transport, accepted=not ambiguous)
+
+
+def check_publication(prepared, status, *, transport: Transport, accepted=False):
+    """Look for an approved payload by recording without requesting a token or submitting."""
+    payload_hash = hashlib.sha256(prepared.payload).hexdigest()
+    if payload_hash != prepared.payload_hash:
+        raise ProviderError("stale_confirmation", "The saved publication payload failed verification.")
     timestamp = datetime.now(timezone.utc).isoformat()
     try:
-        found = transport.exact(prepared.signature)
+        found = (transport.by_id(prepared.target_record_id) if prepared.target_record_id is not None
+                 else transport.exact(prepared.signature))
     except ProviderError:
         found = None
     if (same_version(found, json.loads(prepared.payload), prepared.signature)
             and (prepared.target_record_id is None or found.id == prepared.target_record_id)):
         return Receipt("verified", prepared.payload_hash, timestamp, status, found.id)
-    return Receipt("unknown" if ambiguous else "accepted", prepared.payload_hash, timestamp, status, None)
+    return Receipt("accepted" if accepted else "unknown", prepared.payload_hash, timestamp, status, None)
 
 
 class HttpsTransport:
     """Official REST transport. The editor can wire this after the confirmation UI is ready."""
 
-    def __init__(self):
-        self._opener = build_opener(SameOrigin())
-        self._client = Client(self._opener.open)
+    def __init__(self, opener=None):
+        self._open = opener or build_opener(SameOrigin()).open
+        self._client = Client(self._open)
 
     def exact(self, signature):
         return self._client.exact(signature)
+
+    def by_id(self, record_id):
+        return self._client.by_id(record_id)
 
     def challenge(self):
         _, data = self._post("/api/request-challenge", b"", {}, publication=False)
@@ -189,12 +211,14 @@ class HttpsTransport:
             "User-Agent": USER_AGENT, "Content-Type": "application/json", **headers,
         }, method="POST")
         try:
-            with self._opener.open(request, timeout=15) as response:
+            with self._open(request, timeout=15) as response:
                 return response.status, response.read(16_384)
         except HTTPError as exc:
             try:
                 if publication and 500 <= exc.code < 600:
                     raise AmbiguousPublication(exc.code) from exc
+                if publication and 400 <= exc.code < 500:
+                    raise RejectedPublication(exc.code, retry_seconds(exc.headers)) from exc
                 raise ProviderError("remote_error", f"LRCLIB returned HTTP {exc.code}.", retry_seconds(exc.headers)) from exc
             finally:
                 exc.close()

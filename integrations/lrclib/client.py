@@ -41,6 +41,15 @@ def clean_text(value):
     return unicodedata.normalize("NFKC", value).strip().casefold()
 
 
+def search_params(title, artist="", album=""):
+    parts = (title, artist, album)
+    if any(not isinstance(text, str) or len(text) > 300 or any(ord(c) < 32 for c in text) for text in parts):
+        raise ProviderError("metadata", "Track metadata must fit within 300 characters per field.")
+    if not title.strip():
+        raise ProviderError("metadata", "Enter a track title to search LRCLIB.")
+    return {key: value.strip() for key, value in zip(("track_name", "artist_name", "album_name"), parts) if value.strip()}
+
+
 @dataclass(frozen=True)
 class Signature:
     title: str
@@ -141,8 +150,11 @@ class Client:
         self._open = opener or build_opener(SameOrigin()).open
         self._wait = wait
 
-    def _get(self, path, params):
-        request = Request(f"{ORIGIN}{path}?{urlencode(params)}", headers={
+    def _get(self, path, params=()):
+        url = f"{ORIGIN}{path}"
+        if params:
+            url += f"?{urlencode(params)}"
+        request = Request(url, headers={
             "User-Agent": USER_AGENT, "Accept": "application/json",
         })
         for attempt in range(3):
@@ -182,19 +194,33 @@ class Client:
                 raise
             return None
 
+    def by_id(self, record_id):
+        if type(record_id) is not int or not 0 < record_id <= 9_007_199_254_740_991:
+            raise ProviderError("metadata", "Enter a valid LRCLIB record ID.")
+        try:
+            result = Record.from_json(self._get(f"/api/get/{record_id}"))
+        except ProviderError as exc:
+            if exc.code != "not_found":
+                raise
+            return None
+        if result.id != record_id:
+            raise ProviderError("invalid_response", "LRCLIB returned a different recording.")
+        return result
+
+    def search(self, title, artist="", album=""):
+        search = self._get("/api/search", search_params(title, artist, album))
+        if not isinstance(search, list):
+            raise ProviderError("invalid_response", "LRCLIB returned an invalid search response.")
+        return list({record.id: record for record in map(Record.from_json, search[:20])}.values())
+
     def lookup(self, signature, *, include_versions=False):
         exact = None if include_versions else self.exact(signature)
         if exact is not None and exact.matches(signature):
             return {"state": "exact", "records": [asdict(exact)]}
-        search_fields = signature.exact_params()
-        search = self._get("/api/search", {key: search_fields[key] for key in ("track_name", "artist_name")})
-        if not isinstance(search, list):
-            raise ProviderError("invalid_response", "LRCLIB returned an invalid search response.")
         records = {}
         if exact is not None:
             records[exact.id] = exact
-        for item in search[:20]:
-            record = Record.from_json(item)
+        for record in self.search(signature.title, signature.artist, signature.album):
             records[record.id] = record
         ordered = sorted(records.values(), key=lambda record: abs(record.duration_seconds - signature.duration_ms / 1000))
         return {"state": "candidates" if ordered else "empty", "records": [asdict(record) for record in ordered]}

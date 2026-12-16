@@ -10,6 +10,8 @@ Reviewed the official Markdown documentation for M0, ahead of implementation in 
 - The native publish flow requires rights attestation, an exact outgoing preview, complete reviewed line timing and an additional Windows confirmation. A timeout always leads to a fresh exact lookup before a retry can be considered. The desktop records a local receipt keyed to the approved revision and payload hash.
 - The desktop can search all versions through v1 search, show plain-only entries, and import selected lyrics into the editor. Plain text takes priority and synced-only entries contribute their text. Lookup cache entries distinguish exact/fallback results from all-version searches.
 - Users can link the selected record when the local audio duration is within two seconds. For a linked publication, preparation confirms the exact LRCLIB record ID and uses the provider's duration. Confirmation rechecks the reviewed record before requesting the challenge. The API accepts a new lyrics revision for an existing recording.
+- Recording-first search uses the stable v1 endpoint with the supplied title, artist and album fields. Existing LRC line starts can be imported explicitly. The publisher labels the action as a new revision because LRCLIB retains earlier revisions.
+- A saved receipt stores the exact submitted payload before starting publication. Known rejections, cancellations, verified submissions and results that need checking are distinct. Rechecking uses GET and verifies the exact linked record ID when available. It can resume after reopening the project.
 - Automated tests use an injected transport and make no publish or challenge requests. Wizzly testing is pending an authorized manual workflow.
 
 [LRCLIB API documentation](https://lrclib.net/docs.md)
