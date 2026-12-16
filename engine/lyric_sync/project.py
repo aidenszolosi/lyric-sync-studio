@@ -136,9 +136,9 @@ def read_signal(path, cancel):
     return received, details["tags"], normalized
 
 
-def create_draft(audio, lyrics, language, cancel=lambda: False):
+def create_draft(audio, lyrics, language, cancel=lambda: False, *, allow_empty=False):
     lines = parse(lyrics)
-    if not any(line["words"] for line in lines):
+    if not any(line["words"] for line in lines) and not (allow_empty and not lyrics):
         raise LyricSyncError("invalid_lyrics", "Supply lyrics with at least one reference word.")
     asset, tags, samples = read_signal(audio, cancel)
     tags = {key.lower(): value for key, value in tags.items()}

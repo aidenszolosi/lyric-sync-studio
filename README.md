@@ -54,4 +54,6 @@ Click the waveform to place the playhead. **Set vocal start** and **Set vocal en
 
 Run `npm ci`, `npm test` and `npm run tauri -- build --debug --no-bundle --ci -- --locked` from `apps/desktop` to build and test the unbundled Windows app. It needs WebView2 and the managed Python environment. Set `LYRICSYNC_PYTHON` to that interpreter if launching from another checkout or moving the executable.
 
-The **Track details** dialog supports explicit LRCLIB lookup and a separate, revision-bound public publication flow. Wizzly interoperability is pending a separately authorized manual test.
+For a new project, choose **Choose audio and find lyrics**. For an existing project, open **LRCLIB lyrics**. **Search all versions** and **Show only untimed lyrics** help find a plain-lyrics record. Choose **Edit these lyrics**, make corrections, and save before aligning. If you link the LRCLIB record on import, publication uses that recording's track details.
+
+To publish synced lyrics, apply the alignment candidate, open **LRCLIB lyrics**, and review the line starts. Lock the reviewed timings, confirm you have permission to publish, and choose **Prepare publication**. The preview shows the outgoing plain and synced lyrics, the track details and the current LRCLIB record. The final confirmation sends a public update. Wizzly interoperability is pending a separately authorized manual test.

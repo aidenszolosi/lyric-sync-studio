@@ -102,6 +102,31 @@ def test_existing_content_requires_acknowledgment_and_duplicate_is_rejected():
     assert len(transport.posted) == 1
 
 
+def test_publish_back_uses_the_selected_plain_record_and_its_duration():
+    transport = MockTransport()
+    project = snapshot()
+    project["lrclib_record_id"] = 12
+    project["metadata"]["album"] = ""
+    project["lines"][0]["state"] = "uncertain"
+    plain = Record(12, "Original track", "Local fixture", "", 121.25, False, "Original test line", None, False)
+    transport.existing = plain
+    prepared = prepare(project, rights_attested=True, transport=transport)
+    payload = json.loads(prepared.payload)
+    assert payload["albumName"] == ""
+    assert payload["duration"] == 121.25
+    assert payload["syncedLyrics"].splitlines()[-1] == "[00:00.05]Original test line"
+    transport.existing = Record(30, plain.title, plain.artist, plain.album, plain.duration_seconds,
+                                plain.instrumental, plain.plain, plain.synced, plain.has_word_sync)
+    with pytest.raises(ProviderError, match="no longer match"):
+        prepare(project, rights_attested=True, transport=transport)
+    with pytest.raises(ProviderError, match="changed"):
+        locked_confirm(prepared, transport, acknowledge_existing=True)
+    assert transport.challenges == 0
+    assert not transport.posted
+    transport.existing = plain
+    assert locked_confirm(prepared, transport, acknowledge_existing=True).state == "verified"
+
+
 def test_challenge_rejects_malformed_inputs_bounds_work_and_honors_cancellation():
     with pytest.raises(ProviderError, match="invalid challenge"):
         solve("invalid:prefix", "F" * 64)

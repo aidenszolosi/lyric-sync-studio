@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from lyricsync_lrclib.client import Client, ProviderError, Signature
+from lyricsync_lrclib.client import Client, ProviderError, Record, Signature
 
 SIGNATURE = Signature("夜 & Day", "Singer/Artist", "Album", 120_240)
 
@@ -64,6 +64,24 @@ def test_search_fallback_for_not_found_and_duration_mismatch():
         assert result["state"] == "candidates"
         assert [entry["id"] for entry in result["records"]] == [2, 1]
         assert urlsplit(requests[1][0].full_url).path == "/api/search"
+
+
+def test_search_all_versions_includes_plain_only_when_an_exact_record_may_exist():
+    untimed = {**record(2), "syncedLyrics": None, "plainLyrics": "First line\r\nSecond line"}
+    opener, requests = transport([record(), untimed])
+    result = Client(opener=opener).lookup(SIGNATURE, include_versions=True)
+    assert result["records"][1]["plain"] == "First line\r\nSecond line"
+    assert result["records"][1]["synced"] is None
+    assert [urlsplit(request.full_url).path for request, _ in requests] == ["/api/search"]
+
+
+def test_reference_prefers_plain_and_can_extract_text_from_synced_only_records():
+    assert Record.from_json(record()).reference_lyrics() == "Local test reference"
+    synced = {**record(), "plainLyrics": None,
+              "syncedLyrics": "[offset:120]\n[0:01.20][0:03.45] First line\n[0:07.14] Second line"}
+    assert Record.from_json(synced).reference_lyrics() == "First line\nSecond line"
+    with pytest.raises(ProviderError, match="instrumental"):
+        Record.from_json({**record(), "instrumental": True}).reference_lyrics()
 
 
 def test_bounded_rate_limit_handling():

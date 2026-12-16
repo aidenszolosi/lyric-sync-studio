@@ -149,3 +149,11 @@ The real local worker test used the same CC0 singing recording, vocal interval a
 The Windows `packaged_vocal_install` test started with the base 0.1.3 runtime and the existing alignment weights. It installed the optional packages and fetched the verified separator through Setup using resources extracted from the release installer. A separate worker check cancelled during HTDemucs inference and returned a cancellation with no timing candidate.
 
 The unsigned Windows x64 installer is 14,039,536 bytes and has SHA-256 `27c1d64cf3be9afebc7cf1b4823d0ecc401856627169d55c4fadd425b2649811`. Its engine files match the tested source. A clean Windows VM installation remains open.
+
+### Windows 0.1.4 LRCLIB import and publication workflow
+
+An audio-first project lets the user look up lyrics using the recording's metadata. The desktop can also search versions of a track, filter for untimed records, preview a result and open it as an editable reference. Plain text takes priority. A synced-only record contributes its text and the editor can align it to the chosen recording. The user can link an imported record when its duration is within two seconds of the local recording. Publication rechecks the exact linked ID and reviewed revision, uses the record's duration and shows the outgoing metadata and lyrics.
+
+The release keeps the public confirmation and rights attestation. The line-start review allows explicit approval of complete line timing even when individual words still need review. Live read-only checks returned one exact and twenty search results for the official documentation's example. A separate smoke test imported an untimed fixture, corrected the text, aligned 12 words with the local Wav2Vec2 engine and verified the synced revision of the original record using an offline publication transport. Python passed 37 tests. The Rust host and frontend passed 7 each, and the production frontend build succeeded. [LRCLIB API](https://lrclib.net/docs)
+
+The extracted Windows installer upgraded an isolated 0.1.3 runtime offline. The existing alignment and separation models were ready afterward. The unsigned installer is 14,036,361 bytes and has SHA-256 `fabb3860149dca8dfb183d51cc93ab51e4125964257471e916453d3e1b6bb10e`. A clean Windows VM installation remains open.

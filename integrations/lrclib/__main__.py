@@ -14,7 +14,7 @@ from .publish import HttpsTransport, Prepared, confirm, prepare
 
 def main():
     args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("command", choices=["lookup", "prepare", "confirm"], nargs="?", default="lookup")
+    args.add_argument("command", choices=["lookup", "reference", "prepare", "confirm"], nargs="?", default="lookup")
     args.add_argument("--cancel-file", type=Path)
     options = args.parse_args()
     try:
@@ -25,7 +25,12 @@ def main():
         try:
             data = json.loads(raw)
             if options.command == "lookup":
-                result = Client().lookup(Signature(**data))
+                include_versions = data.pop("include_versions", False)
+                if type(include_versions) is not bool:
+                    raise ValueError()
+                result = Client().lookup(Signature(**data), include_versions=include_versions)
+            elif options.command == "reference":
+                result = Record(**data["record"]).reference_lyrics()
             elif options.command == "prepare":
                 prepared = prepare(
                     data["snapshot"], rights_attested=data["rights_attested"], transport=HttpsTransport(),

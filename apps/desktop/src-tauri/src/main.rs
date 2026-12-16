@@ -252,7 +252,11 @@ async fn import_project(app: AppHandle) -> AppResult<Option<Opened>> {
 }
 
 #[tauri::command]
-async fn create_project(app: AppHandle, lyrics: String) -> AppResult<Option<Opened>> {
+async fn create_project(
+    app: AppHandle,
+    lyrics: String,
+    allow_empty: Option<bool>,
+) -> AppResult<Option<Opened>> {
     tauri::async_runtime::spawn_blocking(move || {
         if lyrics.len() > 2 * 1024 * 1024 {
             return Err("Lyrics exceed 2 MiB.".into());
@@ -263,15 +267,16 @@ async fn create_project(app: AppHandle, lyrics: String) -> AppResult<Option<Open
         let scratch = tempfile::tempdir().map_err(err)?;
         let reference = scratch.path().join("reference.txt");
         fs::write(&reference, lyrics.as_bytes()).map_err(err)?;
-        let content = checked_output(
-            engine()?
-                .args(["draft", "--audio"])
-                .arg(&audio)
-                .arg("--lyrics")
-                .arg(reference)
-                .output()
-                .map_err(err)?,
-        )?;
+        let mut command = engine()?;
+        command
+            .args(["draft", "--audio"])
+            .arg(&audio)
+            .arg("--lyrics")
+            .arg(reference);
+        if allow_empty.unwrap_or_default() {
+            command.arg("--allow-empty");
+        }
+        let content = checked_output(command.output().map_err(err)?)?;
         let snapshot: Value = serde_json::from_slice(&content).map_err(err)?;
         let studio = app.state::<Studio>();
         studio
@@ -430,7 +435,12 @@ async fn export_project(
 }
 
 #[tauri::command]
-async fn edit_lyrics(app: AppHandle, id: String, lyrics: String) -> AppResult<Opened> {
+async fn edit_lyrics(
+    app: AppHandle,
+    id: String,
+    lyrics: String,
+    imported: Option<lrclib::ImportedLyrics>,
+) -> AppResult<Opened> {
     tauri::async_runtime::spawn_blocking(move || {
         if lyrics.len() > 2 * 1024 * 1024 {
             return Err("Lyrics exceed 2 MiB.".into());
@@ -453,6 +463,9 @@ async fn edit_lyrics(app: AppHandle, id: String, lyrics: String) -> AppResult<Op
                 .map_err(err)?,
         )?;
         let mut updated: Value = serde_json::from_slice(&output).map_err(err)?;
+        if let Some(imported) = imported {
+            lrclib::apply_import(&studio, &snapshot, &mut updated, imported)?;
+        }
         updated["revision"] = json!(expected.checked_add(1).ok_or("Revision limit reached.")?);
         studio
             .store
@@ -550,6 +563,7 @@ fn main() {
             jobs::cancel_job,
             jobs::apply_candidate,
             lrclib::lrclib_lookup,
+            lrclib::lrclib_reference,
             lrclib::prepare_publish,
             lrclib::confirm_publish,
             lrclib::cancel_publish

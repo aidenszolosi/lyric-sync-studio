@@ -26,6 +26,7 @@ export type Project = {
   revision: number;
   created_at: string;
   raw_lyrics: string;
+  lrclib_record_id?: number;
   audio: AudioAsset;
   stem?: AudioAsset & { offset_ms: number };
   vocal_range?: VocalRange;

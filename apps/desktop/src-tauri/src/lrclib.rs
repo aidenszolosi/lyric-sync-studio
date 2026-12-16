@@ -1,5 +1,6 @@
 use super::supervisor::ProcessGroup;
 use super::{err, get_snapshot, managed_python, AppResult, Studio};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -11,6 +12,14 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 const MAX_AGE_SECONDS: u64 = 24 * 60 * 60;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedLyrics {
+    record_id: i64,
+    publish_back: bool,
+    include_versions: bool,
+}
 
 #[derive(Default)]
 pub enum Publication {
@@ -57,7 +66,7 @@ fn provider_request(mode: &str, data: &Value, cancel_file: Option<&Path>) -> App
     }
     let output = child.wait_with_output().map_err(err)?;
     let reply: Value = serde_json::from_slice(&output.stdout).map_err(|_| {
-        "The LRCLIB client could not start. Run the project bootstrap script.".to_string()
+        "The LRCLIB client could not start. Verify the local engine in Setup.".to_string()
     })?;
     if (output.status.success() && reply.get("result").is_some()) || reply.get("error").is_some() {
         Ok(reply)
@@ -80,20 +89,114 @@ fn provider_result(reply: Value) -> AppResult<Value> {
     }
 }
 
+fn signature(snapshot: &Value) -> Value {
+    let metadata = &snapshot["metadata"];
+    json!({
+        "title": metadata["title"], "artist": metadata["artist"], "album": metadata["album"],
+        "duration_ms": snapshot["audio"]["duration_ms"]
+    })
+}
+
+fn cache_key(signature: &Value, include_versions: bool) -> String {
+    let base = format!(
+        "lrclib/v1/{:x}",
+        Sha256::digest(signature.to_string().as_bytes())
+    );
+    if include_versions {
+        format!("{base}/versions")
+    } else {
+        base
+    }
+}
+
+fn cached_record(
+    studio: &Studio,
+    snapshot: &Value,
+    record_id: i64,
+    include_versions: bool,
+) -> AppResult<Value> {
+    let key = cache_key(&signature(snapshot), include_versions);
+    let store = studio.store.lock().map_err(err)?;
+    if let Some(cached) = store.get_setting(&key).map_err(err)? {
+        if let Some(record) = cached["data"]["records"].as_array().and_then(|records| {
+            records
+                .iter()
+                .find(|record| record["id"].as_i64() == Some(record_id))
+        }) {
+            return Ok(record.clone());
+        }
+    }
+    Err("Look up this LRCLIB recording again before importing it.".into())
+}
+
+pub fn apply_import(
+    studio: &Studio,
+    prior: &Value,
+    updated: &mut Value,
+    imported: ImportedLyrics,
+) -> AppResult<()> {
+    let record = cached_record(studio, prior, imported.record_id, imported.include_versions)?;
+    if imported.publish_back {
+        let seconds = record["duration_seconds"]
+            .as_f64()
+            .ok_or("Missing LRCLIB duration.")?;
+        let local_ms = prior["audio"]["duration_ms"]
+            .as_f64()
+            .ok_or("Missing source duration.")?;
+        if (seconds - local_ms / 1000.0).abs() > 2.0 {
+            return Err("This LRCLIB duration differs from the recording. Import the text without linking the record.".into());
+        }
+        for field in ["title", "artist", "album"] {
+            updated["metadata"][field] = record[field].clone();
+        }
+        updated["lrclib_record_id"] = json!(imported.record_id);
+    } else if let Some(fields) = updated.as_object_mut() {
+        fields.remove("lrclib_record_id");
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub async fn lrclib_lookup(app: AppHandle, id: String, refresh: bool) -> AppResult<Value> {
+pub async fn lrclib_reference(
+    app: AppHandle,
+    id: String,
+    record_id: i64,
+    include_versions: bool,
+) -> AppResult<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let studio = app.state::<Studio>();
         let snapshot = get_snapshot(&studio, &id)?;
-        let metadata = &snapshot["metadata"];
-        let signature = json!({
-            "title": metadata["title"], "artist": metadata["artist"], "album": metadata["album"],
-            "duration_ms": snapshot["audio"]["duration_ms"]
-        });
-        let cache_key = format!(
-            "lrclib/v1/{:x}",
-            Sha256::digest(signature.to_string().as_bytes())
-        );
+        let record = cached_record(&studio, &snapshot, record_id, include_versions)?;
+        let result = provider_result(provider_request(
+            "reference",
+            &json!({"record": record}),
+            None,
+        )?)?;
+        let lyrics = result
+            .as_str()
+            .ok_or("LRCLIB returned invalid reference lyrics.")?;
+        if lyrics.len() > 2 * 1024 * 1024 {
+            return Err("The LRCLIB lyrics exceed the 2 MiB project limit.".into());
+        }
+        Ok(lyrics.to_owned())
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn lrclib_lookup(
+    app: AppHandle,
+    id: String,
+    refresh: bool,
+    include_versions: Option<bool>,
+) -> AppResult<Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let studio = app.state::<Studio>();
+        let snapshot = get_snapshot(&studio, &id)?;
+        let mut signature = signature(&snapshot);
+        let include_versions = include_versions.unwrap_or_default();
+        let cache_key = cache_key(&signature, include_versions);
         let cache = studio
             .store
             .lock()
@@ -114,6 +217,7 @@ pub async fn lrclib_lookup(app: AppHandle, id: String, refresh: bool) -> AppResu
             }
         }
 
+        signature["include_versions"] = json!(include_versions);
         let reply = provider_request("lookup", &signature, None)?;
         if let Some(result) = reply.get("result") {
             let entry = json!({"data": result, "timestamp": now});

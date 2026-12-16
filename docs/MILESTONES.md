@@ -24,6 +24,7 @@
 ## M3 — LRCLIB and MVP delivery
 
 - [x] Read-only exact/search, cache and candidate selection
+- [x] Import plain or synced-only lyrics for editing and alignment, with optional publication back to the selected recording
 - [x] Mocked prepare/publish, challenge, revision-bound confirmation and receipts
 - [x] Windows dev/release packages, in-app runtime and model setup, notices and troubleshooting
 - [x] Exercise packaged first-run provisioning and real alignment with empty caches and no prerequisite tools on PATH

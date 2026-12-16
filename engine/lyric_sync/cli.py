@@ -83,6 +83,7 @@ def main(argv=None):
     draft.add_argument("--audio", required=True, type=Path)
     draft.add_argument("--lyrics", required=True, type=Path)
     draft.add_argument("--language", default="en")
+    draft.add_argument("--allow-empty", action="store_true", help="Create an audio-first project before adding lyrics")
     waveform = commands.add_parser("waveform", help="Return bounded mono waveform peaks for a local audio file")
     waveform.add_argument("--audio", required=True, type=Path)
     edit = commands.add_parser("edit-lyrics", help="Replace reference lyrics while preserving unchanged lines")
@@ -130,7 +131,7 @@ def main(argv=None):
             else:
                 sys.stdout.buffer.write(result.encode("utf-8"))
         elif args.command == "draft":
-            project, _ = create_draft(args.audio, read_lyrics(args.lyrics), args.language)
+            project, _ = create_draft(args.audio, read_lyrics(args.lyrics), args.language, allow_empty=args.allow_empty)
             sys.stdout.buffer.write(render(project, "json").encode("utf-8"))
         elif args.command == "waveform":
             samples = decode(args.audio)

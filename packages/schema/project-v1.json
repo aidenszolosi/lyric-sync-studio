@@ -32,6 +32,11 @@
     "raw_lyrics": {
       "type": "string"
     },
+    "lrclib_record_id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
     "audio": {
       "type": "object",
       "required": [

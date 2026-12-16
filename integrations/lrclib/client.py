@@ -12,6 +12,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from lyric_sync.exporters import LRC_METADATA, LRC_TIME
+
 ORIGIN = "https://lrclib.net"
 USER_AGENT = "LyricSyncStudio/0.1.0"
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -82,6 +84,26 @@ class Record:
             and abs(self.duration_seconds - signature.duration_ms / 1000) <= DURATION_TOLERANCE_SECONDS
         )
 
+    def reference_lyrics(self):
+        if self.instrumental:
+            raise ProviderError("no_lyrics", "This LRCLIB recording is marked instrumental.")
+        if self.plain and self.plain.strip():
+            return self.plain
+        if self.synced:
+            lines = []
+            for text in self.synced.splitlines():
+                if LRC_METADATA.fullmatch(text.strip()):
+                    continue
+                if LRC_TIME.match(text):
+                    while match := LRC_TIME.match(text):
+                        text = text[match.end():]
+                    text = text.removeprefix(" ")
+                lines.append(text)
+            lyrics = "\n".join(lines)
+            if lyrics.strip():
+                return lyrics
+        raise ProviderError("no_lyrics", "This LRCLIB recording has no editable lyric text.")
+
     @classmethod
     def from_json(cls, data):
         if not isinstance(data, dict):
@@ -92,7 +114,7 @@ class Record:
         metadata = [title, data.get("artistName"), data.get("albumName")]
         lyrics = [data.get("plainLyrics"), data.get("syncedLyrics")]
         instrumental, word_sync = data.get("instrumental"), data.get("hasWordSync", False)
-        if (type(identifier) is not int or identifier <= 0 or type(duration) not in (int, float)
+        if (type(identifier) is not int or not 0 < identifier <= 9_007_199_254_740_991 or type(duration) not in (int, float)
                 or not 0 < duration <= 3600 or not math.isfinite(duration)
                 or any(not isinstance(item, str) for item in metadata)
                 or any(item is not None and not isinstance(item, str) for item in lyrics)
@@ -160,8 +182,8 @@ class Client:
                 raise
             return None
 
-    def lookup(self, signature):
-        exact = self.exact(signature)
+    def lookup(self, signature, *, include_versions=False):
+        exact = None if include_versions else self.exact(signature)
         if exact is not None and exact.matches(signature):
             return {"state": "exact", "records": [asdict(exact)]}
         search_fields = signature.exact_params()

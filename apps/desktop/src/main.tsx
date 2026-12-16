@@ -4,7 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Waveform, type Transport } from "./Waveform";
-import { Lookup } from "./Lookup";
+import { Lookup, type ImportedLyrics } from "./Lookup";
 import { Setup, type SetupStatus } from "./Setup";
 import { atOrBefore, clearVocalRange, clock, editWord, markLine, markLineAt, mergeWithNext, moveLine,
   offsetLines, releaseTiming, setVocalBoundary, splitLine, useEditor } from "./timeline";
@@ -73,6 +73,7 @@ function Studio() {
   const [busy, setBusy] = useState(false);
   const [screen, setScreen] = useState<"start" | "new" | "edit" | "project">("start");
   const [lyrics, setLyrics] = useState("");
+  const [lyricsImport, setLyricsImport] = useState<(ImportedLyrics & { original: string }) | null>(null);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [format, setFormat] = useState("lrc");
@@ -205,12 +206,37 @@ function Studio() {
       if (result) {
         load(result, remember);
         await refreshLibrary();
+        return true;
       }
     } catch (cause) {
       setError(String(cause));
     } finally {
       setBusy(false);
     }
+  }
+
+  function openLyricsEditor(text: string, imported?: ImportedLyrics) {
+    setLyrics(text);
+    setLyricsImport(imported ? { ...imported, original: text } : null);
+    setScreen("edit");
+    setLookupOpen(false);
+  }
+
+  function newProject() {
+    setLyrics("");
+    setLyricsImport(null);
+    setScreen("new");
+  }
+
+  function chooseAudio(findLyrics: boolean) {
+    if (setupStatus && (!setupStatus.runtime || !setupStatus.tools)) {
+      setSetupOpen("engine");
+      return;
+    }
+    const reference = lyrics.trim() ? lyrics : "";
+    void projectAction(() => invoke("create_project", { lyrics: reference, allowEmpty: findLyrics })).then((created) => {
+      if (created && findLyrics) setLookupOpen(true);
+    });
   }
 
   function act(fn: () => void) {
@@ -357,7 +383,7 @@ function Studio() {
     </header>
     <div className="desk">
       <aside className="library" aria-label="Projects">
-        <div className="pane-title"><h2>Projects</h2><button disabled={busy} className="icon" title="New project" aria-label="New project" onClick={() => setScreen("new")}>+</button></div>
+        <div className="pane-title"><h2>Projects</h2><button disabled={busy} className="icon" title="New project" aria-label="New project" onClick={newProject}>+</button></div>
         <button className="open-button" disabled={busy} onClick={() => void projectAction(() => invoke("import_project"))}>Open project JSON</button>
         <ul className="project-list">
           {library.map((item) => <li key={item.id}><button aria-current={snapshot?.project_id === item.id ? "page" : undefined} disabled={busy} onClick={() => void projectAction(() => invoke("open_project", { id: item.id }))}>
@@ -367,18 +393,25 @@ function Studio() {
       </aside>
       {screen === "new" || screen === "edit" ? <section className="welcome">
         <h1>{screen === "new" ? "New project" : "Edit lyrics"}</h1>
+        {screen === "edit" && lyricsImport && <p>Editing lyrics from LRCLIB record {lyricsImport.recordId}.</p>}
         <label htmlFor="reference">Reference lyrics</label>
         <textarea id="reference" placeholder="Paste or type the lyrics…" value={lyrics} onChange={(event) => setLyrics(event.target.value)} />
         <div className="button-row">
           {screen === "edit" && snapshot ?
             <button className="accent" disabled={busy || !lyrics.trim()} onClick={() => void projectAction(() => {
-              const crlf = snapshot.raw_lyrics.includes("\r\n") && !snapshot.raw_lyrics.replaceAll("\r\n", "").includes("\n");
-              return invoke("edit_lyrics", { id: snapshot.project_id, lyrics: crlf ? lyrics.replace(/\r?\n/g, "\r\n") : lyrics });
+              const original = lyricsImport?.original ?? snapshot.raw_lyrics;
+              const crlf = original.includes("\r\n") && !original.replaceAll("\r\n", "").includes("\n");
+              const imported = lyricsImport ? {
+                recordId: lyricsImport.recordId, publishBack: lyricsImport.publishBack, includeVersions: lyricsImport.includeVersions,
+              } : undefined;
+              return invoke("edit_lyrics", {
+                id: snapshot.project_id, lyrics: crlf ? lyrics.replace(/\r?\n/g, "\r\n") : lyrics, imported,
+              });
             }, true)}>Save lyrics</button> :
-            <button className="accent" disabled={busy || !lyrics.trim()} onClick={() => {
-              if (setupStatus && (!setupStatus.runtime || !setupStatus.tools)) setSetupOpen("engine");
-              else void projectAction(() => invoke("create_project", { lyrics }));
-            }}>Choose source audio</button>}
+            <>
+              <button className="accent" disabled={busy} onClick={() => chooseAudio(true)}>Choose audio and find lyrics</button>
+              <button disabled={busy || !lyrics.trim()} onClick={() => chooseAudio(false)}>Choose source audio</button>
+            </>}
           {snapshot && <button disabled={busy} onClick={() => setScreen("project")}>Return to project</button>}
         </div>
       </section> : snapshot ? <>
@@ -386,10 +419,10 @@ function Studio() {
           <div className="track">
             <div><h1>{nameOf(snapshot)}</h1><p>{snapshot.metadata.artist || "Local project"} <span aria-hidden="true">·</span> {clock(duration)}</p></div>
             <div className="button-row track-actions">
-              <button onClick={() => setLookupOpen(true)} disabled={busy}>Track details</button>
+              <button onClick={() => setLookupOpen(true)} disabled={busy}>LRCLIB lyrics</button>
               <button onClick={() => void projectAction(() => invoke("relink_audio", { id: snapshot.project_id }))} disabled={busy}>{media ? "Relink audio" : "Link audio"}</button>
-              <button className="accent" onClick={() => void align()} disabled={busy || !media || !!aligning || setupStatus === null}>{timed.length ? "Realign" : "Align"}</button>
-              <button onClick={() => void align(true)} disabled={busy || !media || !!aligning || setupStatus === null}>Retry with separated vocals</button>
+              <button className="accent" onClick={() => void align()} disabled={busy || !media || !totalWords || !!aligning || setupStatus === null}>{timed.length ? "Realign" : "Align"}</button>
+              <button onClick={() => void align(true)} disabled={busy || !media || !totalWords || !!aligning || setupStatus === null}>Retry with separated vocals</button>
             </div>
           </div>
           <section className="transport" aria-label="Audio transport">
@@ -435,7 +468,7 @@ function Studio() {
             <div className="timeline-tools">
               <span>{matchedWords} / {totalWords} words timed</span>
               <label>Zoom <input type="range" aria-label="Waveform zoom" min="0" max="240" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /></label>
-              <button disabled={busy} onClick={() => { setLyrics(snapshot.raw_lyrics); setScreen("edit"); }}>Edit lyrics</button>
+              <button disabled={busy} onClick={() => openLyricsEditor(snapshot.raw_lyrics)}>{totalWords ? "Edit lyrics" : "Enter lyrics"}</button>
               <button disabled={!previous.length || busy} onClick={undo}>Undo</button>
               <button disabled={!next.length || busy} onClick={redo}>Redo</button>
             </div>
@@ -536,7 +569,7 @@ function Studio() {
             <button disabled={busy} onClick={() => void runExport(true)}>Preview export</button>
           </section>
         </aside>
-      </> : <section className="welcome"><h1>Start a project</h1><p>Open an existing alignment or add reference lyrics and a recording.</p><button className="accent" onClick={() => setScreen("new")}>New project</button></section>}
+      </> : <section className="welcome"><h1>Start a project</h1><p>Open an existing alignment or add a recording.</p><button className="accent" onClick={newProject}>New project</button></section>}
     </div>
     <footer className="footer">
       {error ? <span role="alert" className="problem">{error}</span> : <span role="status">{busy ? "Working…" : status || (dirty ? "Saving edits…" : snapshot ? `Saved · revision ${saved.current?.revision ?? snapshot.revision}` : "Ready")}</span>}
@@ -553,7 +586,12 @@ function Studio() {
       </div>
     </dialog>
     {lookupOpen && snapshot && <Lookup project={snapshot} update={(metadata) => apply({ ...snapshot, metadata })}
-      save={save} close={() => setLookupOpen(false)} />}
+      editLyrics={openLyricsEditor} unlink={() => {
+        const { lrclib_record_id, ...local } = snapshot;
+        apply(local);
+      }} lockReviewed={() => apply({
+        ...snapshot, lines: snapshot.lines.map((line) => line.text.trim() ? { ...line, locked: true } : line),
+      })} save={save} close={() => setLookupOpen(false)} />}
     {setupOpen && <Setup current={setupStatus} forVocalRetry={setupOpen === "vocals"} close={() => setSetupOpen(null)}
       complete={(result, installedVocals) => {
       if (!setupStatus?.runtime || !setupStatus.tools) setAudioSetupRevision((revision) => revision + 1);

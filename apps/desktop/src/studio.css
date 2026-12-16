@@ -129,6 +129,11 @@ button.icon { min-width: 32px; padding: 0 8px; font-size: 20px; }
 .lookup-results button { text-align: left; width: 100%; }
 .publish-tools { display: grid; gap: 6px; justify-items: start; border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; }
 .publish-tools pre { width: 100%; max-height: 27vh; margin-block: 3px; }
+.lookup .button-row { flex-wrap: wrap; }
+.publish-review { width: 100%; }
+.publish-review summary { cursor: pointer; }
+.publish-review ol { max-height: 24vh; overflow: auto; margin-block: 8px; padding-left: 30px; }
+.publish-review li { padding-block: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 1050px) {
   .desk { grid-template-columns: 160px minmax(0, 1fr) 205px; }
   .timeline-tools label { display: none; }

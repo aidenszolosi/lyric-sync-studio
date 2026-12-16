@@ -36,6 +36,7 @@ class Prepared:
     payload: bytes
     signature: Signature
     existing: Record | None
+    target_record_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -78,24 +79,29 @@ def prepare(snapshot, *, rights_attested, transport: Transport):
     validate(snapshot)
     metadata = snapshot["metadata"]
     signature = Signature(metadata["title"], metadata["artist"], metadata["album"], snapshot["audio"]["duration_ms"])
-    if not signature.album.strip():
+    target = snapshot.get("lrclib_record_id")
+    if not signature.album.strip() and target is None:
         raise ProviderError("metadata", "Enter the release or album name before publishing.")
     meaningful = [line for line in snapshot["lines"] if line["text"].strip()]
-    if not meaningful or any(line["start_ms"] is None or not line["locked"] or line["state"] != "aligned" for line in meaningful):
+    if not meaningful or any(line["start_ms"] is None or not line["locked"] for line in meaningful):
         raise ProviderError("approval_required", "Review and lock complete line timing before publication.")
     payload = {
         "trackName": signature.title.strip(), "artistName": signature.artist.strip(), "albumName": signature.album.strip(),
         "duration": signature.exact_params()["duration"], "plainLyrics": snapshot["raw_lyrics"],
         "syncedLyrics": render(snapshot, "lrc"),
     }
+    existing = transport.exact(signature)
+    if target is not None:
+        if existing is None or existing.id != target or not existing.matches(signature):
+            raise ProviderError("record_changed", "Track details no longer match the imported LRCLIB recording. Check the details or unlink the record.")
+        payload["duration"] = existing.duration_seconds
     outgoing = encode(payload)
     payload_hash = hashlib.sha256(outgoing).hexdigest()
     binding = encode({"project_id": snapshot["project_id"], "revision": snapshot["revision"], "sha256": payload_hash})
-    existing = transport.exact(signature)
     if same_version(existing, payload, signature):
         raise ProviderError("duplicate", "LRCLIB already has this lyric version for the track signature.")
     return Prepared(snapshot["project_id"], snapshot["revision"], hashlib.sha256(binding).hexdigest(),
-                    payload_hash, outgoing, signature, existing)
+                    payload_hash, outgoing, signature, existing, target)
 
 
 def solve(prefix, target_hex, cancel=lambda: False, *, limit=CHALLENGE_ATTEMPTS, seconds=CHALLENGE_SECONDS):
@@ -128,6 +134,10 @@ def confirm(prepared, *, project_id, revision, confirmation_hash, acknowledge_ex
         raise ProviderError("existing_record", "Review the existing LRCLIB record before adding another version.")
     if cancel():
         raise ProviderError("cancelled", "Publishing was cancelled.")
+    if prepared.target_record_id is not None:
+        current = transport.exact(prepared.signature)
+        if current != prepared.existing:
+            raise ProviderError("record_changed", "The imported LRCLIB record changed. Prepare and review publication again.")
     prefix, target = transport.challenge()
     token = solve(prefix, target, cancel)
     if cancel():
@@ -144,7 +154,8 @@ def confirm(prepared, *, project_id, revision, confirmation_hash, acknowledge_ex
         found = transport.exact(prepared.signature)
     except ProviderError:
         found = None
-    if same_version(found, json.loads(prepared.payload), prepared.signature):
+    if (same_version(found, json.loads(prepared.payload), prepared.signature)
+            and (prepared.target_record_id is None or found.id == prepared.target_record_id)):
         return Receipt("verified", prepared.payload_hash, timestamp, status, found.id)
     return Receipt("unknown" if ambiguous else "accepted", prepared.payload_hash, timestamp, status, None)
 
