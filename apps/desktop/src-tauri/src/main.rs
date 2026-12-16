@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod automation;
 mod jobs;
 mod lrclib;
 mod setup;
@@ -32,6 +33,36 @@ struct Studio {
     active_job: Mutex<Option<(String, Arc<AtomicBool>)>>,
     publication: Mutex<lrclib::Publication>,
     _workspace_lock: File,
+}
+
+impl Studio {
+    fn open(data: &Path) -> AppResult<Self> {
+        let waveform_cache = data.join("waveforms");
+        fs::create_dir_all(&waveform_cache).map_err(err)?;
+        let job_root = data.join("jobs");
+        fs::create_dir_all(&job_root).map_err(err)?;
+        let workspace_lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(data.join("studio.lock"))
+            .map_err(err)?;
+        workspace_lock
+            .try_lock()
+            .map_err(|error| format!("Could not lock the project workspace. {error}"))?;
+        let mut store = ProjectStore::open(&data.join("projects.sqlite3")).map_err(err)?;
+        store.recover_interrupted_jobs().map_err(err)?;
+        Ok(Self {
+            store: Mutex::new(store),
+            sources: Mutex::new(HashMap::new()),
+            waveform_cache,
+            job_root,
+            active_job: Mutex::new(None),
+            publication: Mutex::default(),
+            _workspace_lock: workspace_lock,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -162,6 +193,20 @@ fn read_project(path: PathBuf) -> AppResult<Value> {
     Ok(snapshot)
 }
 
+fn draft_for_audio(audio: &Path, reference: &Path, allow_empty: bool) -> AppResult<Value> {
+    let mut command = engine()?;
+    command
+        .args(["draft", "--audio"])
+        .arg(audio)
+        .arg("--lyrics")
+        .arg(reference);
+    if allow_empty {
+        command.arg("--allow-empty");
+    }
+    let content = checked_output(command.output().map_err(err)?)?;
+    serde_json::from_slice(&content).map_err(err)
+}
+
 fn permit_audio(
     app: &AppHandle,
     studio: &Studio,
@@ -289,17 +334,11 @@ async fn create_project(
         let scratch = tempfile::tempdir().map_err(err)?;
         let reference = scratch.path().join("reference.txt");
         fs::write(&reference, lyrics.as_bytes()).map_err(err)?;
-        let mut command = engine()?;
-        command
-            .args(["draft", "--audio"])
-            .arg(&audio)
-            .arg("--lyrics")
-            .arg(reference);
-        if allow_empty.unwrap_or_default() || record_id.is_some() {
-            command.arg("--allow-empty");
-        }
-        let content = checked_output(command.output().map_err(err)?)?;
-        let mut snapshot: Value = serde_json::from_slice(&content).map_err(err)?;
+        let mut snapshot = draft_for_audio(
+            &audio,
+            &reference,
+            allow_empty.unwrap_or_default() || record_id.is_some(),
+        )?;
         let studio = app.state::<Studio>();
         if let Some(record_id) = record_id {
             snapshot = lrclib::import_discovered(
@@ -361,6 +400,10 @@ async fn relink_audio(app: AppHandle, id: String) -> AppResult<Option<Opened>> {
 
 #[tauri::command]
 fn save_revision(studio: State<'_, Studio>, snapshot: Value, expected: i64) -> AppResult<()> {
+    save_project_revision(&studio, snapshot, expected)
+}
+
+fn save_project_revision(studio: &Studio, snapshot: Value, expected: i64) -> AppResult<()> {
     let id = snapshot["project_id"]
         .as_str()
         .ok_or("Missing project ID.")?;
@@ -609,6 +652,13 @@ async fn preview_export(
 }
 
 fn main() {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments
+        .next()
+        .is_some_and(|argument| argument == "--automation")
+    {
+        std::process::exit(automation::run(arguments.collect()));
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -619,28 +669,7 @@ fn main() {
                 Some(path) => PathBuf::from(path),
                 None => app.path().app_local_data_dir()?,
             };
-            let waveform_cache = data.join("waveforms");
-            fs::create_dir_all(&waveform_cache)?;
-            let job_root = data.join("jobs");
-            fs::create_dir_all(&job_root)?;
-            let workspace_lock = OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .open(data.join("studio.lock"))?;
-            workspace_lock.try_lock()?;
-            let mut store = ProjectStore::open(&data.join("projects.sqlite3"))?;
-            store.recover_interrupted_jobs()?;
-            app.manage(Studio {
-                store: Mutex::new(store),
-                sources: Mutex::new(HashMap::new()),
-                waveform_cache,
-                job_root,
-                active_job: Mutex::new(None),
-                publication: Mutex::default(),
-                _workspace_lock: workspace_lock,
-            });
+            app.manage(Studio::open(&data).map_err(std::io::Error::other)?);
             app.manage(video::VideoState::default());
             Ok(())
         })

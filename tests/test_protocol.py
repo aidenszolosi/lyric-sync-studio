@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from importlib.metadata import version
 
 
 def test_worker_handshakes_heartbeats_and_reports_errors():
@@ -22,5 +23,6 @@ def test_worker_handshakes_heartbeats_and_reports_errors():
     assert responses[2]["error"]["code"] == "handshake_required"
     assert responses[3]["id"] == "connection"
     assert responses[3]["result"]["protocol"] == 1
+    assert responses[3]["result"]["engine_version"] == version("lyricsync-studio")
     assert responses[4]["result"] == {"alive": True}
     assert responses[5]["error"]["code"] == "unknown_method"

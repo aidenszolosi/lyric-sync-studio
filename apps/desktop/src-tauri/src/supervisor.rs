@@ -61,6 +61,15 @@ pub fn align(
             if reply["id"] != "handshake" || reply["v"] != 1 || reply["result"]["protocol"] != 1 {
                 return Err("Worker did not complete the v1 handshake.".into());
             }
+            let actual = reply["result"]["engine_version"].as_str();
+            let expected = env!("CARGO_PKG_VERSION");
+            if actual != Some(expected) {
+                return Err(format!(
+                    "The local alignment engine version is {}. This app needs {}. Open Setup and choose Update local engine.",
+                    actual.unwrap_or("unreported"),
+                    expected,
+                ));
+            }
             request(
                 &mut input,
                 "alignment",

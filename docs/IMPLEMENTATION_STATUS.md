@@ -229,3 +229,18 @@ The SingAlign model card lists noncommercial checkpoint terms. Its linked toolki
 - The Windows app reached its setup screen against an isolated workspace. Timing review stopwatches for a missed phrase, a whole track and a repeated section are pending. The installer still needs a clean Windows VM install check.
 
 The unsigned x64 NSIS preview is 14,088,155 bytes with SHA-256 `326a4ed8d60fe6424b50b0dea32b15751bec996425b9f3748526ca61acc2ac11`. The extracted alignment engine, setup, publication module and lock file matched the source files.
+
+### Windows 0.1.7 music video and alignment repair
+
+The Music video section renders a local preview and a full-song landscape or portrait MP4 from the saved project. It supports three color palettes, word highlighting, and start-only line timings. Full export asks before omitting untimed lines and writes to a new file. The original audio is fingerprinted and stays read-only. The underlying renderer uses the FFmpeg ASS filter, libx264 and AAC. [Export instructions](EXPORTS.md#lyric-video)
+
+The end-only manual-anchor regression lost a line end when the start was free to move. The updated worker keeps the fixed end with or without new acoustic evidence. The separate installation check found a 0.1.1 desktop and a 0.1.0 managed engine on the default paths. The old worker can report protocol 1 without producing provenance required by the current desktop. The desktop now compares the installed worker version before starting inference and directs mismatches to Setup. The current worker also replayed an exact historically failed local revision in scratch, timing 136 of 175 words and 43 of 51 lines. The original recording hash was unchanged. The old job records were insufficient to identify their original error.
+
+The headless desktop commands exercise the same project store and alignment supervisor using one JSON request at a time. The packaged executable rejected an old worker before inference, created and edited a scratch project, applied a real candidate, and reopened the saved revision. The selected line start moved from 13,250 to 14,120 ms, its manual end stayed at 18,500 ms, and its four words aligned. The neighboring lines were unchanged. [Headless command reference](WORKER_PROTOCOL.md#headless-desktop-commands)
+
+- Python passed 46 tests, including a pixel check for lyrics and highlighting on the correct preview frames. Rust host passed eight tests. The frontend passed nine tests and built in production mode.
+- FFprobe verified H.264 and AAC on a 12-second portrait preview and a full 48.7-second landscape export made from the licensed singing fixture.
+- The Windows managed setup test upgraded an isolated 0.1.6 runtime to 0.1.7 under `UV_OFFLINE=1` and found the cached alignment model and audio tools ready.
+- In-app video playback and a clean Windows VM install remain open. Desktop verification for this slice used the headless executable.
+
+The unsigned x64 installer is 14,149,292 bytes with SHA-256 `cff9d8146a0979d1047323ec31f08ac4e3bcc814aca1fb45285d0589431ceda6`. The extracted desktop executable matched the binary used for the headless test, and the embedded rendering and alignment engine files matched the repository.

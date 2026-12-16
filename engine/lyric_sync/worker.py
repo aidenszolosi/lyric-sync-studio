@@ -4,6 +4,7 @@ import argparse
 import json
 import sys
 import traceback
+from importlib.metadata import version
 from pathlib import Path
 from threading import Event, Lock, Thread
 
@@ -79,7 +80,8 @@ def run(incoming, outgoing, root=None, model_path=None):
             continue
         if method == "hello":
             connected = True
-            result = {"protocol": VERSION, "methods": ["hello", "ping"], "capabilities": []}
+            result = {"protocol": VERSION, "engine_version": version("lyricsync-studio"),
+                      "methods": ["hello", "ping"], "capabilities": []}
             if root is not None:
                 result["methods"].extend(["align", "cancel"])
                 result["capabilities"].append({"alignment_languages": ["en"], "max_concurrent_jobs": 1})

@@ -514,7 +514,11 @@ function Studio() {
         : separateVocals ? "Alignment from separated vocals is ready to apply." : "Alignment from the full mix is ready to apply.");
     } catch (cause) {
       const message = String(cause);
-      if (message.includes("Missing or corrupt model files")) {
+      if (message.includes("Open Setup and choose Update local engine")) {
+        setSetupStatus((current) => current ? { ...current, runtime: false } : current);
+        setSetupOpen("engine");
+        setError(message);
+      } else if (message.includes("Missing or corrupt model files")) {
         pendingSelection.current = selection;
         setSetupStatus((current) => current ? { ...current, model: false } : current);
         setSetupOpen(separateVocals ? "vocals" : "engine");
