@@ -1,6 +1,6 @@
 # LyricSync Studio
 
-Local audio-to-lyrics alignment for Windows. See the [implementation status](docs/IMPLEMENTATION_STATUS.md) for verified features and current limits.
+LyricSync Studio aligns lyrics to a recording on Windows, lets you correct line and word timings, and renders lyric videos locally. Download the [latest Windows installer](https://github.com/aidenszolosi/lyric-sync-studio/releases/latest) or see the [implementation status](docs/IMPLEMENTATION_STATUS.md).
 
 If you installed the Windows app, open it and choose **Install and download model** to enable alignment, or **Set up manual editing** to install just the editing tools. [Windows installation guide](docs/WINDOWS_SETUP.md)
 
@@ -46,14 +46,18 @@ For an inaccurate phrase, run `lyricsync realign --project <project.json> --firs
 ./scripts/dev.ps1
 ```
 
-With the managed Python environment present, the editor supports local project import, playback and editing. The **Align** action uses the installed model. Apply the candidate explicitly, review flagged lines and export through the local preview. Projects default to the Windows app data directory. Set `LYRICSYNC_WORKSPACE` to a different directory before launch to use a separate library and cache.
+Projects default to the Windows app data directory. Set `LYRICSYNC_WORKSPACE` to a different directory before launch to use a separate library and cache.
 
-Click the waveform to place the playhead. **Set vocal start** and **Set vocal end** limit the next alignment. Select a lyric line and use **Line start here** or **Line end here** (`S` and `E`). **Tap next line** (`T`) records a start and selects the next line while playback continues. Select a word under **Timing target** to set its start and end from playback. **Realign** finds timings around manually timed words and locked ranges.
+Click the waveform to place the playhead. Under **Where to listen**, set the start and end of the search window. Under **Find timings**, choose **Original song** or **Isolated vocals**, then search all lyrics or your selection. In **Review timings**, listen to a sample and save suggestions for one line, several lines, or the whole lyric. Isolated vocals uses local HTDemucs and offers an optional setup on first use.
 
-**Retry with separated vocals** runs local HTDemucs separation before alignment. The first retry offers to install the optional runtime packages and 84 MB checkpoint. Subsequent retries can run offline. Apply the result as a timing candidate. **Align** or **Realign** runs on the full mix.
+Use **Line start here** and **Line end here** (`S` and `E`) for manual edits. **Tap next line** (`T`) records a start and selects the next line while playback continues. Select a word under **Timing target** to mark its boundaries. Timing searches preserve manual words and locked lines.
 
 Run `npm ci`, `npm test` and `npm run tauri -- build --debug --no-bundle --ci -- --locked` from `apps/desktop` to build and test the unbundled Windows app. It needs WebView2 and the managed Python environment. Set `LYRICSYNC_PYTHON` to that interpreter if launching from another checkout or moving the executable.
 
 Choose **Find recording on LRCLIB** to search before selecting audio, or open **LRCLIB lyrics** from an existing project. Search by title, artist and album. **Show only untimed lyrics** filters for plain-lyrics records. Preview the text and choose **Edit these lyrics**. If synced lyrics are available for the recording, **Import existing timings** brings in their line starts separately. If you link the LRCLIB record on import, publication uses that recording's track details.
 
-To publish synced lyrics, apply the alignment candidate, open **LRCLIB lyrics**, and review the line starts. Lock the reviewed timings, confirm you have permission to publish, and choose **Prepare publication**. Compare the existing entry with the proposed lyrics and track details, then confirm to publish a new revision. If the result still needs checking, reopen **LRCLIB lyrics** and choose **Check publication**. The app looks up the submitted lyrics again using the saved receipt. Wizzly interoperability is pending a separately authorized manual test.
+To publish synced lyrics, save the suggested timings, open **LRCLIB lyrics**, and review the line starts. Lock the reviewed timings, confirm you have permission to publish, and choose **Prepare publication**. Compare the existing entry with the proposed lyrics and track details, then confirm to publish a new revision. If the result still needs checking, reopen **LRCLIB lyrics** and choose **Check publication**. The app looks up the submitted lyrics again using the saved receipt. Wizzly interoperability is pending a separately authorized manual test.
+
+## Render a lyric video
+
+Open **Music video** from a timed project. Landscape and portrait both show the current lyric between dimmed previous and next lines. Short pauses keep the lyrics visible. Choose how long a pause should be before the lyrics clear, and toggle the audio spectrum, embedded cover art, and track details. Render a short preview before saving the full MP4. [Video export options](docs/EXPORTS.md#lyric-video)
